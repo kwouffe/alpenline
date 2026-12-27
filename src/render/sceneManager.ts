@@ -109,6 +109,8 @@ export class SceneManager {
       this.currentTrainModelId = trainModel.id;
     }
 
+    this.cab.setTrainStyle(route.region === 'japan', trainModel.code);
+
     // Rebuild static world meshes when region, weather biome, OR language (3D signage) changes
     const biomeKey = `${route.region}:${scenario.weather}:${getLang()}`;
     if (this.currentWeatherBuilt !== biomeKey) {
@@ -146,6 +148,14 @@ export class SceneManager {
     this.cameraMode = mode;
     this.lookYaw = 0;
     this.lookPitch = 0;
+    if (mode === 'chase') {
+      // Clean slightly-offset elevated chase angle showing sleek flanks + rails ahead
+      this.orbitYaw = -0.34;
+      this.orbitPitch = 0.22;
+    } else if (mode === 'drone') {
+      this.orbitYaw = 0;
+      this.orbitPitch = 0.2;
+    }
   }
 
   cycleCameraMode(): CameraMode {
@@ -168,18 +178,19 @@ export class SceneManager {
   /**
    * Live scenic 3D background camera for the Title / Scenario Selection Screen:
    * - Alps: glides alongside the Alpine Express crossing the grand curved stone viaduct.
-   * - Japan: hero 3/4 view of the selected Shinkansen streaking past Sakura & Mount Fuji!
+   * - Japan: close-up hero 3/4 view of the sculpted Shinkansen nose streaking past Sakura & Mount Fuji!
    */
   renderMenuFlyover(elapsedSec: number, dt: number, scenario: ScenarioDef): void {
     const isJapan = this.route.region === 'japan';
     const demoS = isJapan
-      ? 16440 + ((elapsedSec * 36.0) % 540)
+      ? 16440 + ((elapsedSec * 34.0) % 540)
       : 2640 + ((elapsedSec * 16.5) % 420);
     const isNight = scenario.weather === 'night';
     const glow = isNight ? 1.0 : 0.15;
 
     this.cab.setVisible(false);
     this.playerTrain.setVisible(true);
+    for (const car of this.playerTrain.cars) car.visible = true;
     this.playerTrain.updatePose(this.route, demoS, 0, true, 2, glow);
     this.aiTrain.setVisible(true);
     const aiS = isJapan
@@ -187,22 +198,22 @@ export class SceneManager {
       : 3050 - ((elapsedSec * 19) % 480);
     this.aiTrain.updatePose(this.route, aiS, this.route.adjacentTrackOffset, false, 2, glow);
 
-    const sp = this.route.spline.sampleAt(isJapan ? demoS - 10 : demoS - 14);
+    const sp = this.route.spline.sampleAt(isJapan ? demoS - 6 : demoS - 14);
     const rx = Math.cos(sp.heading);
     const rz = Math.sin(sp.heading);
-    const angle = Math.sin(elapsedSec * 0.18) * 0.28;
+    const angle = Math.sin(elapsedSec * 0.2) * 0.24;
 
     if (isJapan) {
-      // Hero front-left 3/4 angle showcasing the sculpted Shinkansen nose with Mount Fuji towering behind!
-      const camLat = -28 - Math.cos(angle) * 6;
-      const camAhead = 22 + Math.sin(angle) * 8;
+      // Hero front-left 3/4 showcase close enough to admire the lofted aerodynamic nose + Mount Fuji behind!
+      const camLat = -19.5 - Math.cos(angle) * 4.5;
+      const camAhead = 15.5 + Math.sin(angle) * 5.0;
       this.camera.position.set(
         sp.x + rx * camLat + sp.tx * camAhead,
-        sp.y + 8.5 + Math.sin(elapsedSec * 0.22) * 1.4,
+        sp.y + 6.0 + Math.sin(elapsedSec * 0.22) * 1.1,
         sp.z + rz * camLat + sp.tz * camAhead
       );
-      this.camera.lookAt(sp.x + rx * 4 - sp.tx * 6, sp.y + 4.8, sp.z + rz * 4 - sp.tz * 6);
-      this.camera.fov = 54;
+      this.camera.lookAt(sp.x + rx * 2.5 - sp.tx * 5.5, sp.y + 3.4, sp.z + rz * 2.5 - sp.tz * 5.5);
+      this.camera.fov = 50;
     } else {
       const camLat = -32 - Math.cos(angle) * 10;
       const camAhead = 26 + Math.sin(angle) * 14;
@@ -235,10 +246,11 @@ export class SceneManager {
     elapsedSec: number,
     dt: number
   ): void {
+    const isJapan = this.route.region === 'japan';
     const isNight = scenario.weather === 'night';
     const nightOrTunnel = Math.max(isNight ? 1.0 : 0.0, physics.tunnelFactor);
 
-    this.playerTrain.setVisible(this.cameraMode !== 'cab');
+    this.playerTrain.setVisible(true);
     this.playerTrain.updatePose(this.route, physics.s, 0, true, controls.headlights, nightOrTunnel);
 
     this.aiTrain.setVisible(aiTrain.active);
@@ -249,18 +261,19 @@ export class SceneManager {
         this.route.adjacentTrackOffset,
         false,
         2,
-        Math.max(nightOrTunnel, 0.3)
+        Math.max(nightOrTunnel, 0.25)
       );
     }
 
-    const noseSp = this.route.spline.sampleAt(physics.s - 1.5);
-    const eyeHeight = 3.12 + physics.cabBounce;
+    const cabBackOffset = isJapan ? 3.2 : 1.5;
+    const noseSp = this.route.spline.sampleAt(Math.max(0, physics.s - cabBackOffset));
+    const eyeHeight = (isJapan ? 3.22 : 3.12) + physics.cabBounce;
     const eyeLat = physics.cabSway;
 
     const targetFov =
       this.cameraMode === 'cab' || this.cameraMode === 'nose'
         ? 60 + Math.min(13, Math.abs(physics.speedKmh) * 0.044)
-        : 54;
+        : 52;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
       this.camera.updateProjectionMatrix();
@@ -268,7 +281,6 @@ export class SceneManager {
 
     if (this.cameraMode === 'cab') {
       this.cab.setVisible(true);
-      this.playerTrain.setVisible(true);
       this.playerTrain.cars[0].visible = false;
       for (let i = 1; i < this.playerTrain.cars.length; i++) {
         this.playerTrain.cars[i].visible = true;
@@ -316,32 +328,18 @@ export class SceneManager {
         const lookQ = new THREE.Quaternion().setFromEuler(lookEuler);
         this.camera.quaternion.multiply(lookQ);
       }
-
-      // Keep headlight spotlights illuminating the track ahead from the cab!
-      this.playerTrain.cars[0].visible = false;
-      this.playerTrain.headlightSpotL.position.set(eyeX - noseSp.rx * 0.8, eyeY - 1.3, eyeZ - noseSp.rz * 0.8);
-      this.playerTrain.headlightSpotR.position.set(eyeX + noseSp.rx * 0.8, eyeY - 1.3, eyeZ + noseSp.rz * 0.8);
-      this.playerTrain.headlightTarget.position.set(
-        eyeX + noseSp.tx * 55,
-        eyeY + noseSp.ty * 55 - 2.6,
-        eyeZ + noseSp.tz * 55
-      );
-      // Reparent lights temporarily to scene? Simpler: keep loco visible in exterior views and move a dedicated cab headlight!
     } else {
       this.cab.setVisible(false);
-      this.playerTrain.setVisible(true);
       for (const car of this.playerTrain.cars) car.visible = true;
-      // Restore local headlight positions on loco
-      this.playerTrain.headlightSpotL.position.set(-0.85, 1.6, -9.8);
-      this.playerTrain.headlightSpotR.position.set(0.85, 1.6, -9.8);
-      this.playerTrain.headlightTarget.position.set(0, 0.4, -64.6);
 
       if (this.cameraMode === 'nose') {
-        const bSp = this.route.spline.sampleAt(physics.s + 0.6);
+        // Strictly ahead of the physical nose tip (physics.s) so NO nose geometry ever clips the lens!
+        const bSp = this.route.spline.sampleAt(Math.min(this.route.spline.totalLength - 1, physics.s + 1.15));
+        const h = (isJapan ? 1.72 : 1.85) + physics.cabBounce * 0.4;
         this.camera.position.set(
-          bSp.x + bSp.ux * (1.85 + physics.cabBounce * 0.5),
-          bSp.y + bSp.uy * (1.85 + physics.cabBounce * 0.5),
-          bSp.z + bSp.uz * (1.85 + physics.cabBounce * 0.5)
+          bSp.x + bSp.ux * h,
+          bSp.y + bSp.uy * h,
+          bSp.z + bSp.uz * h
         );
         this.tmpMat.copy(
           sampleToMatrix4(
@@ -353,32 +351,85 @@ export class SceneManager {
           )
         );
         this.camera.quaternion.setFromRotationMatrix(this.tmpMat);
+        if (Math.abs(this.lookYaw) > 0.001 || Math.abs(this.lookPitch) > 0.001) {
+          const lookEuler = new THREE.Euler(this.lookPitch, this.lookYaw, 0, 'YXZ');
+          const lookQ = new THREE.Quaternion().setFromEuler(lookEuler);
+          this.camera.quaternion.multiply(lookQ);
+        }
       } else if (this.cameraMode === 'chase') {
-        // Dynamic trailing chase camera following the train around curves
-        const anchor = this.route.spline.sampleAt(Math.max(0, physics.s - 18));
-        const dist = this.orbitDistance;
-        const heading = anchor.heading + this.orbitYaw;
-        const elev = this.orbitPitch;
+        // Spline-aligned 360-orbitable chase camera with automatic tunnel clearance clamping!
+        const inTunnel = physics.tunnelFactor > 0.12;
+        const anchorS = Math.max(0, physics.s - (isJapan ? 10 : 12));
+        const anchor = this.route.spline.sampleAt(anchorS);
+        const rx = Math.cos(anchor.heading);
+        const rz = Math.sin(anchor.heading);
+        // Horizontal forward unit vector (txH, tzH) matching spline convention
+        const hLen = Math.hypot(anchor.tx, anchor.tz) || 1;
+        const txH = anchor.tx / hLen;
+        const tzH = anchor.tz / hLen;
+
+        const dist = inTunnel ? 14 : isJapan ? 24 : this.orbitDistance;
+        const elev = inTunnel ? 0.12 : Math.max(0.14, this.orbitPitch);
+        const yaw = inTunnel ? -0.1 : this.orbitYaw;
+        const horiz = Math.cos(elev) * dist;
+
+        // yaw = 0 -> directly behind anchor (-txH); yaw = PI -> directly in front of nose (+txH)!
+        const backComp = Math.cos(yaw) * horiz;
+        const sideComp = Math.sin(yaw) * horiz;
+        const clampedSide = inTunnel ? Math.max(-2.1, Math.min(2.1, sideComp)) : sideComp;
+        const camY = anchor.y + (inTunnel ? 3.85 : 3.4 + Math.sin(elev) * dist);
+
         this.tmpPos.set(
-          anchor.x - Math.sin(heading) * Math.cos(elev) * dist,
-          anchor.y + 3.2 + Math.sin(elev) * dist,
-          anchor.z + Math.cos(heading) * Math.cos(elev) * dist
+          anchor.x - txH * backComp + rx * clampedSide,
+          camY,
+          anchor.z - tzH * backComp + rz * clampedSide
         );
         this.camera.position.copy(this.tmpPos);
-        this.tmpLook.set(anchor.x, anchor.y + 2.6, anchor.z);
+        // Look slightly ahead of the lead car so both the sculpted nose and approaching track stay framed!
+        const lookSp = this.route.spline.sampleAt(Math.min(this.route.spline.totalLength - 1, physics.s - (isJapan ? 4 : 6)));
+        this.tmpLook.set(lookSp.x, lookSp.y + 2.2, lookSp.z);
         this.camera.lookAt(this.tmpLook);
       } else {
-        // Elevated scenic drone camera showing full 4-car consist snaking across viaducts & valleys
-        const midTrain = this.route.spline.sampleAt(Math.max(0, physics.s - 34));
-        const rx = Math.cos(midTrain.heading);
-        const rz = Math.sin(midTrain.heading);
-        const sideSign = Math.cos(this.orbitYaw) >= 0 ? -1 : 1;
-        this.camera.position.set(
-          midTrain.x + rx * sideSign * 42 + midTrain.tx * 24,
-          midTrain.y + 22,
-          midTrain.z + rz * sideSign * 42 + midTrain.tz * 24
-        );
-        this.camera.lookAt(midTrain.x, midTrain.y + 2.5, midTrain.z);
+        // Cinematic Drone / Hero Tracking View:
+        // - Shinkansen: dramatic front 3/4 hero angle showcasing the sculpted bullet nose streaking toward camera!
+        // - Alps: elevated sweeping side view of the full consist across viaducts & gorges!
+        // - Automatically tucks cleanly inside tunnel bore when underground!
+        const inTunnel = physics.tunnelFactor > 0.12;
+        if (inTunnel) {
+          const aheadSp = this.route.spline.sampleAt(Math.min(this.route.spline.totalLength - 1, physics.s + 14));
+          const rx = Math.cos(aheadSp.heading);
+          const rz = Math.sin(aheadSp.heading);
+          this.camera.position.set(
+            aheadSp.x - rx * 1.9,
+            aheadSp.y + 3.45,
+            aheadSp.z - rz * 1.9
+          );
+          const noseTarget = this.route.spline.sampleAt(Math.max(0, physics.s - 6));
+          this.camera.lookAt(noseTarget.x, noseTarget.y + 2.0, noseTarget.z);
+        } else if (isJapan) {
+          const leadSp = this.route.spline.sampleAt(Math.max(0, physics.s - 8));
+          const rx = Math.cos(leadSp.heading);
+          const rz = Math.sin(leadSp.heading);
+          const sideSign = Math.cos(this.orbitYaw) >= 0 ? -1 : 1;
+          const height = 8.2 + Math.sin(this.orbitPitch) * 14;
+          this.camera.position.set(
+            leadSp.x + rx * sideSign * 22 + leadSp.tx * 24,
+            leadSp.y + height,
+            leadSp.z + rz * sideSign * 22 + leadSp.tz * 24
+          );
+          this.camera.lookAt(leadSp.x - leadSp.tx * 8, leadSp.y + 2.4, leadSp.z - leadSp.tz * 8);
+        } else {
+          const midTrain = this.route.spline.sampleAt(Math.max(0, physics.s - 34));
+          const rx = Math.cos(midTrain.heading);
+          const rz = Math.sin(midTrain.heading);
+          const sideSign = Math.cos(this.orbitYaw) >= 0 ? -1 : 1;
+          this.camera.position.set(
+            midTrain.x + rx * sideSign * 42 + midTrain.tx * 24,
+            midTrain.y + 22,
+            midTrain.z + rz * sideSign * 42 + midTrain.tz * 24
+          );
+          this.camera.lookAt(midTrain.x, midTrain.y + 2.5, midTrain.z);
+        }
       }
     }
 

@@ -1132,7 +1132,80 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
 
     const canopySpanStart = st.sStart + 22;
     const canopySpanEnd = st.sEnd - 22;
-    if (st.style === 'terminus_canopy' || st.style === 'lake_terminal' || st.style === 'shinkansen_hub') {
+    if (st.style === 'shinkansen_hub') {
+      // Authentic JR Shinkansen station: sleek cantilevered platform canopies ONLY over platforms,
+      // leaving central high-speed tracks completely open to the sky (zero camera obstruction!).
+      const rightCanopyGeo = buildExtrudedRibbon(
+        route,
+        canopySpanStart,
+        canopySpanEnd,
+        14,
+        [
+          { lat: 2.05, up: 4.95, u: 0 },
+          { lat: 7.6, up: 5.35, u: 1 },
+          { lat: 7.6, up: 5.15, u: 1 },
+          { lat: 2.05, up: 4.78, u: 0 },
+        ],
+        0.1,
+        0,
+        false
+      );
+      const leftCanopyGeo = buildExtrudedRibbon(
+        route,
+        canopySpanStart,
+        canopySpanEnd,
+        14,
+        [
+          { lat: -7.9, up: 5.35, u: 0 },
+          { lat: -5.65, up: 4.95, u: 1 },
+          { lat: -5.65, up: 4.78, u: 1 },
+          { lat: -7.9, up: 5.15, u: 0 },
+        ],
+        0.1,
+        0,
+        false
+      );
+      const jrCanopyMat = new THREE.MeshStandardMaterial({
+        color: '#dde4ec',
+        roughness: 0.42,
+        metalness: 0.32,
+      });
+      root.add(new THREE.Mesh(rightCanopyGeo, jrCanopyMat), new THREE.Mesh(leftCanopyGeo, jrCanopyMat));
+      disposables.push(rightCanopyGeo, leftCanopyGeo, jrCanopyMat);
+
+      for (let s = canopySpanStart; s <= canopySpanEnd; s += 32) {
+        const sp = route.spline.sampleAt(s);
+        const rx = Math.cos(sp.heading);
+        const rz = Math.sin(sp.heading);
+        for (const pLat of [-7.0, 5.2]) {
+          const col = new THREE.Mesh(new THREE.BoxGeometry(0.36, 4.3, 0.36), steelMat);
+          col.position.set(sp.x + rx * pLat, sp.y + 3.0, sp.z + rz * pLat);
+          col.rotation.y = -sp.heading;
+          root.add(col);
+          disposables.push(col.geometry);
+        }
+      }
+
+      // Shinkansen sleek platform safety half-height gate rail along platform edge
+      const gateGeo = buildExtrudedRibbon(
+        route,
+        st.sStart + 10,
+        st.sEnd - 10,
+        14,
+        [
+          { lat: 1.9, up: 0.88, u: 0 },
+          { lat: 1.9, up: 2.05, u: 0.5 },
+          { lat: 2.04, up: 2.05, u: 0.7 },
+          { lat: 2.04, up: 0.88, u: 1 },
+        ],
+        0.1,
+        0,
+        false
+      );
+      const gateMat = new THREE.MeshStandardMaterial({ color: '#e4eaf0', roughness: 0.35, metalness: 0.4 });
+      root.add(new THREE.Mesh(gateGeo, gateMat));
+      disposables.push(gateGeo, gateMat);
+    } else if (st.style === 'terminus_canopy' || st.style === 'lake_terminal') {
       const archProfile = [
         { lat: -8.6, up: 0.8, u: 0 },
         { lat: -8.2, up: 6.8, u: 0.15 },
@@ -1157,28 +1230,6 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
           root.add(col);
           disposables.push(col.geometry);
         }
-      }
-
-      // Shinkansen sleek platform safety half-height gate rail along platform edge
-      if (st.style === 'shinkansen_hub') {
-        const gateGeo = buildExtrudedRibbon(
-          route,
-          st.sStart + 10,
-          st.sEnd - 10,
-          14,
-          [
-            { lat: 1.9, up: 0.88, u: 0 },
-            { lat: 1.9, up: 2.05, u: 0.5 },
-            { lat: 2.04, up: 2.05, u: 0.7 },
-            { lat: 2.04, up: 0.88, u: 1 },
-          ],
-          0.1,
-          0,
-          false
-        );
-        const gateMat = new THREE.MeshStandardMaterial({ color: '#e4eaf0', roughness: 0.35, metalness: 0.4 });
-        root.add(new THREE.Mesh(gateGeo, gateMat));
-        disposables.push(gateGeo, gateMat);
       }
     } else if (st.style === 'alpine_chalet') {
       const sp = route.spline.sampleAt(st.sCenter);

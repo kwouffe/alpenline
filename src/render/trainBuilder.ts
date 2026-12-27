@@ -8,6 +8,7 @@ import {
   createLightGlowSpriteTexture,
   createLocoSideTexture,
   createShinkansenCoachTexture,
+  createShinkansenNoseTexture,
 } from './textures.ts';
 import { sampleToMatrix4 } from './worldBuilder.ts';
 
@@ -103,178 +104,494 @@ function createDetailedBogie(
   return g;
 }
 
+// ============================================================================
+// PARAMETRIC AEROSPACE-GRADE LOFTED 3D SHINKANSEN FUSELAGE & NOSE GENERATOR
+// ============================================================================
+
+interface ProfilePoint {
+  hw: number; // Half-width (meters)
+  y: number;  // Height above railhead (meters)
+}
+
+const SHINKANSEN_CTRL_STANDARD: Array<[number, number, number]> = [
+  // [v, halfW, y] from bottom skirt (v=0) up rounded flank & cantrail to vaulted roof (v=1)
+  [0.0, 1.38, 0.46],
+  [0.12, 1.59, 0.86],
+  [0.25, 1.66, 1.38],
+  [0.44, 1.65, 2.04],
+  [0.62, 1.58, 2.66],
+  [0.75, 1.42, 3.12],
+  [0.86, 1.04, 3.48],
+  [0.94, 0.54, 3.67],
+  [1.0, 0.0, 3.74],
+];
+
+function evalShinkansenProfile(v: number, style: TrainModelDef['noseStyle']): ProfilePoint {
+  const vc = Math.max(0, Math.min(1, v));
+  if (style === 'needle_500') {
+    // Series 500: Famous circular aircraft-fuselage cross-section!
+    const theta = -0.40 * Math.PI + vc * (0.90 * Math.PI);
+    const hw = vc >= 0.999 ? 0 : Math.max(0, 1.62 * Math.cos(theta));
+    const y = 2.05 + 1.62 * Math.sin(theta);
+    return { hw, y };
+  }
+
+  const widthMult = style === 'sleek_e6' ? 0.93 : 1.0;
+  const pts = SHINKANSEN_CTRL_STANDARD;
+  let i = 0;
+  while (i < pts.length - 2 && vc > pts[i + 1][0]) i++;
+  const p0 = pts[Math.max(0, i - 1)];
+  const p1 = pts[i];
+  const p2 = pts[Math.min(pts.length - 1, i + 1)];
+  const p3 = pts[Math.min(pts.length - 1, i + 2)];
+  const span = Math.max(1e-5, p2[0] - p1[0]);
+  const t = Math.max(0, Math.min(1, (vc - p1[0]) / span));
+  const t2 = t * t;
+  const t3 = t2 * t;
+
+  // Catmull-Rom smooth interpolation for C1-continuous fuselage curvature
+  const cr = (a: number, b: number, c: number, d: number) =>
+    0.5 *
+    (2 * b +
+      (-a + c) * t +
+      (2 * a - 5 * b + 4 * c - d) * t2 +
+      (-a + 3 * b - 3 * c + d) * t3);
+
+  const hw = vc >= 0.999 ? 0 : Math.max(0, cr(p0[1], p1[1], p2[1], p3[1]) * widthMult);
+  const y = cr(p0[2], p1[2], p2[2], p3[2]);
+  return { hw, y };
+}
+
+export function getShinkansenNoseLength(style: TrainModelDef['noseStyle']): number {
+  switch (style) {
+    case 'bullet_0':
+      return 5.8;
+    case 'needle_500':
+      return 10.4;
+    case 'duckbill_e5':
+      return 10.2;
+    case 'sleek_e6':
+      return 9.0;
+    case 'one_motion_e7':
+      return 8.2;
+    case 'aero_n700s':
+    default:
+      return 8.6;
+  }
+}
+
 /**
- * Build a distinctive sculpted 3D aerodynamic nose cone for each of the 6 Shinkansen models!
- * Oriented facing -Z (front of car), positioned starting at z = -bodyHalfLen.
+ * Create a smooth lofted aerodynamic Shinkansen coach fuselage matching evalShinkansenProfile
+ * vertex-for-vertex with the nose shell (zero box edges, curved tumblehome & vaulted roof).
  */
-function buildShinkansenNose(
+export function createLoftedCoachGeo(
+  length: number,
+  style: TrainModelDef['noseStyle'],
+  uStart = 0,
+  uEnd = 1
+): THREE.BufferGeometry {
+  const profSteps = 18;
+  const zSteps = 2;
+  const halfLen = length * 0.5;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const emitSide = (sideSign: 1 | -1) => {
+    const baseIdx = positions.length / 3;
+    for (let iz = 0; iz <= zSteps; iz++) {
+      const zFrac = iz / zSteps;
+      const z = -halfLen + zFrac * length;
+      // Keep side lettering readable left-to-right on BOTH flanks!
+      const u = sideSign > 0
+        ? uStart + zFrac * (uEnd - uStart)
+        : uEnd - zFrac * (uEnd - uStart);
+      for (let iv = 0; iv <= profSteps; iv++) {
+        const v = iv / profSteps;
+        const p = evalShinkansenProfile(v, style);
+        positions.push(sideSign * p.hw, p.y, z);
+        uvs.push(u, v);
+      }
+    }
+    const stride = profSteps + 1;
+    for (let iz = 0; iz < zSteps; iz++) {
+      for (let iv = 0; iv < profSteps; iv++) {
+        const a = baseIdx + iz * stride + iv;
+        const b = a + 1;
+        const c = a + stride;
+        const d = c + 1;
+        if (sideSign > 0) {
+          indices.push(a, b, c, b, d, c);
+        } else {
+          indices.push(a, c, b, b, c, d);
+        }
+      }
+    }
+  };
+
+  emitSide(1);
+  emitSide(-1);
+
+  // Flat aerodynamic underbody belly plate closing the bottom of the fuselage
+  const bot = evalShinkansenProfile(0, style);
+  const bBase = positions.length / 3;
+  positions.push(
+    -bot.hw, bot.y, -halfLen,
+     bot.hw, bot.y, -halfLen,
+    -bot.hw, bot.y,  halfLen,
+     bot.hw, bot.y,  halfLen
+  );
+  uvs.push(0, 0.01, 0, 0.01, 1, 0.01, 1, 0.01);
+  indices.push(bBase, bBase + 1, bBase + 2, bBase + 1, bBase + 3, bBase + 2);
+
+  // Solid front & rear fuselage bulkhead end-caps so no hollow interior is ever visible around gangways
+  const emitCap = (zCap: number, facePositiveZ: boolean) => {
+    const centerIdx = positions.length / 3;
+    positions.push(0, 2.0, zCap);
+    uvs.push(0.02, 0.1);
+    const ring: number[] = [];
+    // Trace right bottom -> top -> left bottom around the cross-section
+    for (let iv = 0; iv <= profSteps; iv++) {
+      const p = evalShinkansenProfile(iv / profSteps, style);
+      ring.push(positions.length / 3);
+      positions.push(p.hw, p.y, zCap);
+      uvs.push(0.02, iv / profSteps);
+    }
+    for (let iv = profSteps - 1; iv >= 0; iv--) {
+      const p = evalShinkansenProfile(iv / profSteps, style);
+      ring.push(positions.length / 3);
+      positions.push(-p.hw, p.y, zCap);
+      uvs.push(0.02, iv / profSteps);
+    }
+    for (let k = 0; k < ring.length; k++) {
+      const n = (k + 1) % ring.length;
+      if (facePositiveZ) indices.push(centerIdx, ring[k], ring[n]);
+      else indices.push(centerIdx, ring[n], ring[k]);
+    }
+  };
+  emitCap(-halfLen, false);
+  emitCap(halfLen, true);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Create a smooth, continuous contoured inter-car gangway fairing (zero blocky dark gaps!).
+ */
+function createContouredGangwayGeo(length: number, style: TrainModelDef['noseStyle']): THREE.BufferGeometry {
+  const profSteps = 14;
+  const halfLen = length * 0.5;
+  const scale = 0.965;
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  const emitSide = (sideSign: 1 | -1) => {
+    const baseIdx = positions.length / 3;
+    for (let iz = 0; iz <= 1; iz++) {
+      const z = iz === 0 ? -halfLen : halfLen;
+      for (let iv = 0; iv <= profSteps; iv++) {
+        const v = iv / profSteps;
+        const p = evalShinkansenProfile(v, style);
+        positions.push(sideSign * p.hw * scale, 0.48 + (p.y - 0.46) * scale, z);
+      }
+    }
+    const stride = profSteps + 1;
+    for (let iv = 0; iv < profSteps; iv++) {
+      const a = baseIdx + iv;
+      const b = a + 1;
+      const c = a + stride;
+      const d = c + 1;
+      if (sideSign > 0) indices.push(a, b, c, b, d, c);
+      else indices.push(a, c, b, b, c, d);
+    }
+  };
+  emitSide(1);
+  emitSide(-1);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Exact parametric surface evaluator for all 6 sculpted Shinkansen noses (shared by lofted mesh,
+ * flush cockpit canopy, headlight pods, and LED halos so zero parts ever float or clip!).
+ */
+function evalShinkansenNoseSurface(
+  style: TrainModelDef['noseStyle'],
+  t: number,
+  v: number
+): { hw: number; y: number } {
+  const baseTop = evalShinkansenProfile(1, style).y;
+  const baseBot = evalShinkansenProfile(0, style).y;
+  const baseSpan = baseTop - baseBot;
+  const base = evalShinkansenProfile(v, style);
+  const yNorm = Math.max(0, Math.min(1, (base.y - baseBot) / baseSpan));
+
+  let wScale = 1.0;
+  let topY = baseTop;
+  let botY = baseBot;
+  let cheekSculpt = 0;
+
+  if (style === 'bullet_0') {
+    // 1964 Series 0: Classic DC-8 rounded half-ellipsoid bullet dome
+    wScale = Math.pow(Math.max(0, 1 - Math.pow(t, 2.05)), 0.52);
+    topY = 1.62 + (baseTop - 1.62) * Math.pow(Math.max(0, 1 - Math.pow(t, 1.95)), 0.56);
+    botY = baseBot + 1.06 * Math.pow(t, 2.6);
+  } else if (style === 'needle_500') {
+    // Series 500: Ultra-sleek supersonic jet needle cone!
+    wScale = Math.pow(Math.max(0, 1 - Math.pow(t, 1.32)), 0.72);
+    topY = 1.32 + (baseTop - 1.32) * Math.pow(Math.max(0, 1 - t), 1.48);
+    botY = baseBot + 0.80 * Math.pow(t, 2.1);
+    if (v > 0.72 && t < 0.45) {
+      topY += Math.sin((t / 0.45) * Math.PI) * 0.14;
+    }
+  } else if (style === 'duckbill_e5') {
+    // E5 Hayabusa: Iconic 15m-style long aerodynamic duckbill prow!
+    wScale = Math.pow(Math.max(0, 1 - Math.pow(t, 1.75)), 0.50);
+    const dropProfile = 0.48 * Math.pow(1 - t, 2.95) + 0.52 * Math.pow(1 - t, 1.05);
+    topY = 1.06 + (baseTop - 1.06) * dropProfile;
+    botY = baseBot + 0.42 * Math.pow(t, 3.0);
+    cheekSculpt = Math.sin(t * Math.PI) * 0.12 * Math.exp(-Math.pow((v - 0.36) / 0.22, 2));
+  } else if (style === 'sleek_e6') {
+    // E6 Komachi: Ferrari-designer sculpted crimson aero hood with twin athletic side cheeks!
+    wScale = Math.pow(Math.max(0, 1 - Math.pow(t, 1.68)), 0.54);
+    const dropProfile = 0.40 * Math.pow(1 - t, 2.5) + 0.60 * Math.pow(1 - t, 1.18);
+    topY = 1.08 + (baseTop - 1.08) * dropProfile;
+    botY = baseBot + 0.44 * Math.pow(t, 2.8);
+    cheekSculpt = Math.sin(t * Math.PI) * 0.10 * Math.exp(-Math.pow((v - 0.42) / 0.2, 2));
+  } else if (style === 'one_motion_e7') {
+    // E7/W7 Kagayaki: Continuous unbroken One-Motion parabolic sweep!
+    wScale = Math.pow(Math.max(0, 1 - Math.pow(t, 1.8)), 0.52);
+    topY = 1.12 + (baseTop - 1.12) * Math.pow(1 - t, 1.36);
+    botY = baseBot + 0.46 * Math.pow(t, 2.7);
+  } else {
+    // N700S Dual Supreme Wing: Broad duckbill nose with sculpted twin lateral aero-wing cheek ridges!
+    wScale = Math.pow(Math.max(0, 1 - Math.pow(t, 1.92)), 0.48);
+    const dropProfile = 0.36 * Math.pow(1 - t, 2.4) + 0.64 * Math.pow(1 - t, 1.16);
+    topY = 1.08 + (baseTop - 1.08) * dropProfile;
+    botY = baseBot + 0.42 * Math.pow(t, 2.9);
+    cheekSculpt = Math.sin(Math.pow(t, 0.85) * Math.PI) * 0.15 * Math.exp(-Math.pow((v - 0.44) / 0.22, 2));
+  }
+
+  const hw = t >= 0.999 ? 0 : Math.max(0, base.hw * wScale + cheekSculpt * (1 - t * 0.6));
+  const centerDip =
+    (style === 'aero_n700s' || style === 'duckbill_e5') && v > 0.72 && t > 0.28 && t < 0.92
+      ? -0.07 * Math.sin(((t - 0.28) / 0.64) * Math.PI) * ((v - 0.72) / 0.28)
+      : 0;
+  const y = botY + yNorm * (topY - botY) + centerDip;
+  return { hw, y };
+}
+
+/**
+ * Create a seamless 32x18 parametric lofted 3D Shinkansen aerodynamic nose cone starting at z = 0
+ * (matching the coach fuselage profile vertex-for-vertex!) and sweeping forward to z = -noseLen.
+ */
+export function createLoftedShinkansenNoseGeo(
+  style: TrainModelDef['noseStyle'],
+  noseLen: number
+): THREE.BufferGeometry {
+  const tSteps = 32;
+  const vSteps = 18;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const emitSide = (sideSign: 1 | -1) => {
+    const baseIdx = positions.length / 3;
+    for (let it = 0; it <= tSteps; it++) {
+      // Slightly denser stations near the curved nose tip for silky specular highlights!
+      const rawFrac = it / tSteps;
+      const t = rawFrac < 0.75 ? rawFrac : 0.75 + 0.25 * Math.sin(((rawFrac - 0.75) / 0.25) * (Math.PI * 0.5));
+      const z = -t * noseLen;
+      for (let iv = 0; iv <= vSteps; iv++) {
+        const v = iv / vSteps;
+        const pt = evalShinkansenNoseSurface(style, t, v);
+        positions.push(sideSign * pt.hw, pt.y, z);
+        uvs.push(t, v);
+      }
+    }
+
+    const stride = vSteps + 1;
+    for (let it = 0; it < tSteps; it++) {
+      for (let iv = 0; iv < vSteps; iv++) {
+        const a = baseIdx + it * stride + iv;
+        const b = a + 1;
+        const c = a + stride;
+        const d = c + 1;
+        if (sideSign > 0) {
+          // (+t = -Z) x (+v = +Y) = +X outward right!
+          indices.push(a, c, b, b, c, d);
+        } else {
+          // (+v = +Y) x (+t = -Z) = -X outward left!
+          indices.push(a, b, c, b, d, c);
+        }
+      }
+    }
+  };
+
+  emitSide(1);
+  emitSide(-1);
+
+  // Close the curved underbody skirt belly smoothly along the nose
+  const bellyBase = positions.length / 3;
+  for (let it = 0; it <= tSteps; it++) {
+    const rawFrac = it / tSteps;
+    const t = rawFrac < 0.75 ? rawFrac : 0.75 + 0.25 * Math.sin(((rawFrac - 0.75) / 0.25) * (Math.PI * 0.5));
+    const z = -t * noseLen;
+    const pt = evalShinkansenNoseSurface(style, t, 0);
+    positions.push(-pt.hw, pt.y, z, pt.hw, pt.y, z);
+    uvs.push(t, 0.01, t, 0.01);
+  }
+  for (let it = 0; it < tSteps; it++) {
+    const a = bellyBase + it * 2;
+    const b = a + 1;
+    const c = a + 2;
+    const d = a + 3;
+    indices.push(a, c, b, b, c, d);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Add 3D sculpted cockpit glass canopy (strictly oriented facing -Z forward!),
+ * surface-locked headlight nacelles, snowplow spoiler, and roof antenna onto the lofted nose!
+ */
+function buildShinkansenNoseAssembly(
   model: TrainModelDef,
-  bodyMat: THREE.Material,
-  upperMat: THREE.Material,
-  stripeMat: THREE.Material,
+  noseLen: number,
+  noseMat: THREE.Material,
   glassMat: THREE.Material,
+  trimMat: THREE.Material,
   headlightMat: THREE.Material,
   isTail: boolean,
   disposables: Array<{ dispose(): void }>
-): THREE.Group {
+): { group: THREE.Group; lightPos: { x: number; y: number; z: number } } {
   const g = new THREE.Group();
   const style = model.noseStyle;
 
-  if (style === 'bullet_0') {
-    // 1964 Series 0: Iconic rounded half-ellipsoid bullet nose with white light dome!
-    const domeGeo = new THREE.SphereGeometry(1.52, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52);
-    domeGeo.rotateX(-Math.PI / 2);
-    domeGeo.scale(1.0, 0.94, 2.35);
-    const dome = new THREE.Mesh(domeGeo, bodyMat);
-    dome.position.set(0, 2.1, 0);
+  // 1. Primary Seamless Lofted 3D Aerodynamic Nose Shell
+  const noseGeo = createLoftedShinkansenNoseGeo(style, noseLen);
+  const noseMesh = new THREE.Mesh(noseGeo, noseMat);
+  noseMesh.castShadow = true;
+  g.add(noseMesh);
+  disposables.push(noseGeo);
 
-    // Classic glowing white ivory nose tip cap
-    const tipGeo = new THREE.SphereGeometry(0.48, 14, 10);
-    tipGeo.scale(1, 0.95, 1.1);
-    const tip = new THREE.Mesh(tipGeo, new THREE.MeshStandardMaterial({ color: '#f7f8fa', roughness: 0.2 }));
-    tip.position.set(0, 1.72, -3.28);
+  // 2. Sculpted 3D Forward-Facing (-Z) Wrap-Around Tinted Cockpit Glass Canopy!
+  // In Three.js SphereGeometry, phi = 1.5 * PI points strictly along -Z (forward)!
+  const arcSpan = Math.PI * 0.78;
+  const canopyGeo = new THREE.SphereGeometry(
+    1.0,
+    22,
+    12,
+    Math.PI * 1.5 - arcSpan * 0.5,
+    arcSpan,
+    0.16,
+    Math.PI * 0.36
+  );
 
-    // Wrap-around Tokaido blue stripe collar
-    const bandGeo = new THREE.CylinderGeometry(1.42, 1.54, 1.6, 16, 1, true);
-    bandGeo.rotateX(Math.PI / 2);
-    bandGeo.scale(1.02, 0.35, 1);
-    const band = new THREE.Mesh(bandGeo, stripeMat);
-    band.position.set(0, 2.15, -0.8);
+  const cabT = style === 'bullet_0' ? 0.34 : style === 'needle_500' ? 0.20 : 0.21;
+  const cabCrown = evalShinkansenNoseSurface(style, cabT, 1.0);
+  const cabShoulder = evalShinkansenNoseSurface(style, cabT, 0.72);
 
-    // Panoramic curved 1964 cab glass
-    const cabGeo = new THREE.BoxGeometry(2.1, 0.72, 1.35);
-    const cab = new THREE.Mesh(cabGeo, glassMat);
-    cab.position.set(0, 2.95, -0.95);
-    cab.rotation.x = 0.38;
-
-    // Signature twin twin-lamp housings
-    const lampGeo = new THREE.CircleGeometry(0.18, 12);
-    const lL = new THREE.Mesh(lampGeo, headlightMat);
-    lL.position.set(-0.88, 1.98, -2.55);
-    lL.rotation.y = Math.PI;
-    const lR = lL.clone();
-    lR.position.x = 0.88;
-
-    g.add(dome, tip, band, cab, lL, lR);
-    disposables.push(domeGeo, tipGeo, bandGeo, cabGeo, lampGeo);
-  } else if (style === 'needle_500') {
-    // Series 500: Ultra-long 7.5m fighter-jet circular needle nose!
-    const needleGeo = new THREE.CylinderGeometry(0.24, 1.52, 7.2, 18);
-    needleGeo.rotateX(-Math.PI / 2);
-    needleGeo.scale(1.0, 0.88, 1.0);
-    const needle = new THREE.Mesh(needleGeo, bodyMat);
-    needle.position.set(0, 1.96, -3.6);
-
-    const tipGeo = new THREE.SphereGeometry(0.26, 12, 10);
-    tipGeo.scale(1, 0.9, 2.2);
-    const tip = new THREE.Mesh(tipGeo, upperMat);
-    tip.position.set(0, 1.85, -7.25);
-
-    // Deep blue fighter-jet dorsal canopy ridge
-    const dorsalGeo = new THREE.BoxGeometry(1.45, 0.45, 5.2);
-    const dorsal = new THREE.Mesh(dorsalGeo, upperMat);
-    dorsal.position.set(0, 2.75, -2.35);
-    dorsal.rotation.x = 0.18;
-
-    const canopyGeo = new THREE.BoxGeometry(1.36, 0.62, 1.65);
+  if (style === 'needle_500') {
+    // Sleek raised fighter-jet teardrop canopy perched on Series 500 dorsal ridge
+    canopyGeo.scale(Math.min(1.02, cabShoulder.hw * 0.82), 0.68, 2.05);
     const canopy = new THREE.Mesh(canopyGeo, glassMat);
-    canopy.position.set(0, 3.05, -1.6);
-    canopy.rotation.x = 0.34;
-
-    const lampGeo = new THREE.BoxGeometry(0.42, 0.14, 0.14);
-    const lL = new THREE.Mesh(lampGeo, headlightMat);
-    lL.position.set(-0.62, 2.15, -4.4);
-    const lR = lL.clone();
-    lR.position.x = 0.62;
-
-    g.add(needle, tip, dorsal, canopy, lL, lR);
-    disposables.push(needleGeo, tipGeo, dorsalGeo, canopyGeo, lampGeo);
+    canopy.position.set(0, cabCrown.y - 0.36, -noseLen * cabT);
+    g.add(canopy);
   } else if (style === 'duckbill_e5' || style === 'sleek_e6') {
-    // E5 Hayabusa (Emerald) & E6 Komachi (Crimson): Long 7m sculpted duckbill aero-nose!
-    const noseLen = style === 'duckbill_e5' ? 7.0 : 6.2;
-    const baseCone = new THREE.CylinderGeometry(0.52, 1.52, noseLen, 16);
-    baseCone.rotateX(-Math.PI / 2);
-    baseCone.scale(1.02, 0.62, 1.0);
-    const lowerHull = new THREE.Mesh(baseCone, bodyMat);
-    lowerHull.position.set(0, 1.48, -noseLen * 0.5);
-
-    // Signature colored upper hood sweeping forward to tip
-    const hoodGeo = new THREE.CylinderGeometry(0.46, 1.48, noseLen * 0.92, 16);
-    hoodGeo.rotateX(-Math.PI / 2);
-    hoodGeo.scale(0.96, 0.44, 1.0);
-    const hood = new THREE.Mesh(hoodGeo, upperMat);
-    hood.position.set(0, 2.16, -noseLen * 0.44);
-    hood.rotation.x = 0.11;
-
-    // Rounded aerodynamic prow cap
-    const prowGeo = new THREE.SphereGeometry(0.55, 14, 10);
-    prowGeo.scale(1.15, 0.52, 1.65);
-    const prow = new THREE.Mesh(prowGeo, upperMat);
-    prow.position.set(0, 1.45, -noseLen);
-
-    // Recessed jet cockpit canopy sitting high behind the long duckbill
-    const cabGeo = new THREE.BoxGeometry(1.72, 0.72, 1.6);
-    const cab = new THREE.Mesh(cabGeo, glassMat);
-    cab.position.set(0, 3.04, -1.35);
-    cab.rotation.x = 0.36;
-
-    // Accent waist stripe wrapping onto nose flanks
-    const stripeGeo = new THREE.BoxGeometry(2.35, 0.14, noseLen * 0.68);
-    const stripe = new THREE.Mesh(stripeGeo, stripeMat);
-    stripe.position.set(0, 1.98, -noseLen * 0.34);
-
-    // Sleek angled LED headlights on nose shoulders
-    const lampGeo = new THREE.BoxGeometry(0.38, 0.16, 0.18);
-    const lL = new THREE.Mesh(lampGeo, headlightMat);
-    lL.position.set(-0.78, 2.15, -noseLen * 0.56);
-    const lR = lL.clone();
-    lR.position.x = 0.78;
-
-    g.add(lowerHull, hood, prow, cab, stripe, lL, lR);
-    disposables.push(baseCone, hoodGeo, prowGeo, cabGeo, stripeGeo, lampGeo);
+    // Raised aerodynamic fighter-style cockpit dome behind long E5/E6 duckbill
+    canopyGeo.scale(Math.min(1.22, cabShoulder.hw * 0.90), 0.72, 1.85);
+    const canopy = new THREE.Mesh(canopyGeo, glassMat);
+    canopy.position.set(0, cabCrown.y - 0.42, -noseLen * cabT);
+    g.add(canopy);
+  } else if (style === 'bullet_0') {
+    // Iconic 1964 panoramic wrap-around elevated cockpit glass
+    canopyGeo.scale(Math.min(1.36, cabShoulder.hw * 0.96), 0.68, 1.48);
+    const canopy = new THREE.Mesh(canopyGeo, glassMat);
+    canopy.position.set(0, cabCrown.y - 0.52, -noseLen * cabT);
+    g.add(canopy);
   } else {
-    // N700S Dual Supreme Wing & E7/W7 One-Motion: Sculpted modern tapered aero nose (5.6m)
-    const noseLen = 5.6;
-    const hullGeo = new THREE.CylinderGeometry(0.66, 1.54, noseLen, 16);
-    hullGeo.rotateX(-Math.PI / 2);
-    hullGeo.scale(1.0, 0.78, 1.0);
-    const hull = new THREE.Mesh(hullGeo, bodyMat);
-    hull.position.set(0, 1.82, -noseLen * 0.5);
-
-    const upperSlopeGeo = new THREE.BoxGeometry(2.32, 0.72, noseLen * 0.75);
-    const upperSlope = new THREE.Mesh(upperSlopeGeo, style === 'one_motion_e7' ? upperMat : bodyMat);
-    upperSlope.position.set(0, 2.48, -noseLen * 0.36);
-    upperSlope.rotation.x = 0.24;
-
-    const prowGeo = new THREE.SphereGeometry(0.68, 14, 10);
-    prowGeo.scale(1.12, 0.68, 1.35);
-    const prow = new THREE.Mesh(prowGeo, bodyMat);
-    prow.position.set(0, 1.48, -noseLen);
-
-    const cabGeo = new THREE.BoxGeometry(2.05, 0.82, 1.5);
-    const cab = new THREE.Mesh(cabGeo, glassMat);
-    cab.position.set(0, 3.04, -1.15);
-    cab.rotation.x = 0.4;
-
-    const stripeGeo = new THREE.BoxGeometry(2.65, 0.16, noseLen * 0.65);
-    const stripe = new THREE.Mesh(stripeGeo, stripeMat);
-    stripe.position.set(0, 1.92, -noseLen * 0.32);
-
-    const lampGeo = new THREE.BoxGeometry(0.46, 0.16, 0.18);
-    const lL = new THREE.Mesh(lampGeo, headlightMat);
-    lL.position.set(-0.92, 2.02, -noseLen * 0.62);
-    const lR = lL.clone();
-    lR.position.x = 0.92;
-
-    g.add(hull, upperSlope, prow, cab, stripe, lL, lR);
-    disposables.push(hullGeo, upperSlopeGeo, prowGeo, cabGeo, stripeGeo, lampGeo);
+    // N700S & E7/W7: Swept panoramic wrap-around dark glass cockpit visor
+    canopyGeo.scale(Math.min(1.28, cabShoulder.hw * 0.92), 0.72, 1.72);
+    const canopy = new THREE.Mesh(canopyGeo, glassMat);
+    canopy.position.set(0, cabCrown.y - 0.46, -noseLen * cabT);
+    g.add(canopy);
   }
+  disposables.push(canopyGeo);
+
+  // 3. Surface-Locked 3D Headlight / Taillight Housings (zero floating parts!)
+  const lightT = style === 'bullet_0' ? 0.66 : style === 'needle_500' ? 0.56 : 0.54;
+  const lightV = style === 'bullet_0' ? 0.50 : style === 'duckbill_e5' ? 0.58 : 0.56;
+  const lightSurf = evalShinkansenNoseSurface(style, lightT, lightV);
+  const lightPos = { x: lightSurf.hw, y: lightSurf.y, z: -noseLen * lightT };
+
+  if (style === 'bullet_0') {
+    // Classic Series 0 twin round chrome "cat-eye" headlight housings!
+    const bezelGeo = new THREE.CylinderGeometry(0.22, 0.24, 0.24, 16);
+    bezelGeo.rotateX(Math.PI / 2);
+    const lensGeo = new THREE.CircleGeometry(0.18, 16);
+    for (const sx of [-1, 1]) {
+      const bezel = new THREE.Mesh(bezelGeo, trimMat);
+      bezel.position.set(sx * (lightPos.x * 0.92), lightPos.y, lightPos.z);
+      bezel.rotation.y = sx < 0 ? 0.26 : -0.26;
+      const lens = new THREE.Mesh(lensGeo, headlightMat);
+      lens.position.set(sx * (lightPos.x * 0.92), lightPos.y, lightPos.z - 0.13);
+      lens.rotation.y = Math.PI + (sx < 0 ? 0.26 : -0.26);
+      g.add(bezel, lens);
+    }
+    disposables.push(bezelGeo, lensGeo);
+  } else {
+    // Modern recessed aerodynamic LED headlight pods hugging the lofted cheeks
+    const podGeo = new THREE.BoxGeometry(0.36, 0.14, 0.52);
+    const lensGeo = new THREE.BoxGeometry(0.28, 0.09, 0.10);
+    for (const sx of [-1, 1]) {
+      const pod = new THREE.Mesh(podGeo, trimMat);
+      pod.position.set(sx * (lightPos.x * 0.94), lightPos.y, lightPos.z);
+      pod.rotation.y = sx < 0 ? 0.24 : -0.24;
+      pod.rotation.x = 0.22;
+      const lens = new THREE.Mesh(lensGeo, headlightMat);
+      lens.position.set(sx * (lightPos.x * 0.95), lightPos.y, lightPos.z - 0.23);
+      lens.rotation.y = sx < 0 ? 0.24 : -0.24;
+      g.add(pod, lens);
+    }
+    disposables.push(podGeo, lensGeo);
+  }
+
+  // 4. Lower Aerodynamic Snowplow / Cowcatcher Spoiler tucked under nose tip
+  const plowSurf = evalShinkansenNoseSurface(style, 0.80, 0.0);
+  const plowGeo = new THREE.BoxGeometry(Math.max(1.1, plowSurf.hw * 1.45), 0.20, 0.65);
+  const plow = new THREE.Mesh(plowGeo, trimMat);
+  plow.position.set(0, plowSurf.y - 0.04, -noseLen * 0.80);
+  g.add(plow);
+  disposables.push(plowGeo);
+
+  // 5. Roof Shark-Fin High-Speed Radio Antenna behind Cab
+  const antSurf = evalShinkansenNoseSurface(style, 0.06, 1.0);
+  const antGeo = new THREE.BoxGeometry(0.08, 0.30, 0.62);
+  const ant = new THREE.Mesh(antGeo, trimMat);
+  ant.position.set(0, antSurf.y + 0.12, -noseLen * 0.06);
+  g.add(ant);
+  disposables.push(antGeo);
 
   if (isTail) {
-    // Mirror tail nose to face +Z (rear of final car!)
     g.rotation.y = Math.PI;
   }
-  return g;
+  return { group: g, lightPos };
 }
 
 export function buildAlpineExpressTrain(isAI = false, model: TrainModelDef = ALPINE_TRAIN): ArticulatedTrain {
@@ -289,40 +606,86 @@ function buildShinkansenTrain(model: TrainModelDef, isAI: boolean): ArticulatedT
   const cars: THREE.Group[] = [];
   const disposables: Array<{ dispose(): void }> = [];
 
-  const livery = createShinkansenCoachTexture(model);
+  const coachTex = createShinkansenCoachTexture(model);
+  const noseFrontTex = createShinkansenNoseTexture(model, false);
+  const noseTailTex = createShinkansenNoseTexture(model, true);
   const glowTex = createLightGlowSpriteTexture();
-  disposables.push(livery.map, livery.emissiveMap, glowTex);
+  disposables.push(
+    coachTex.map,
+    coachTex.bumpMap,
+    coachTex.emissiveMap,
+    noseFrontTex.map,
+    noseFrontTex.emissiveMap,
+    noseTailTex.map,
+    noseTailTex.emissiveMap,
+    glowTex
+  );
 
-  const bodyMat = new THREE.MeshStandardMaterial({
-    color: model.bodyColor,
-    roughness: 0.2,
+  // Glossy automotive-grade Shinkansen clearcoat enamel materials!
+  const coachSideMat = new THREE.MeshPhysicalMaterial({
+    map: coachTex.map,
+    bumpMap: coachTex.bumpMap,
+    bumpScale: 0.025,
+    emissiveMap: coachTex.emissiveMap,
+    emissive: new THREE.Color('#ffda99'),
+    emissiveIntensity: 0.16,
+    roughness: 0.24,
+    metalness: model.noseStyle === 'needle_500' ? 0.36 : 0.14,
+    clearcoat: 0.72,
+    clearcoatRoughness: 0.14,
+  });
+  const noseFrontMat = new THREE.MeshPhysicalMaterial({
+    map: noseFrontTex.map,
+    emissiveMap: noseFrontTex.emissiveMap,
+    emissive: new THREE.Color('#eef7ff'),
+    emissiveIntensity: 0.9,
+    roughness: 0.20,
+    metalness: model.noseStyle === 'needle_500' ? 0.38 : 0.15,
+    clearcoat: 0.8,
+    clearcoatRoughness: 0.11,
+  });
+  const noseTailMat = new THREE.MeshPhysicalMaterial({
+    map: noseTailTex.map,
+    emissiveMap: noseTailTex.emissiveMap,
+    emissive: new THREE.Color('#ff3535'),
+    emissiveIntensity: 1.1,
+    roughness: 0.20,
+    metalness: model.noseStyle === 'needle_500' ? 0.38 : 0.15,
+    clearcoat: 0.8,
+    clearcoatRoughness: 0.11,
+  });
+
+  const roofAccentMat = new THREE.MeshStandardMaterial({
+    color:
+      model.noseStyle === 'duckbill_e5' ||
+      model.noseStyle === 'sleek_e6' ||
+      model.noseStyle === 'one_motion_e7'
+        ? model.upperColor
+        : '#d5dde6',
+    roughness: 0.34,
     metalness: 0.28,
   });
-  const upperMat = new THREE.MeshStandardMaterial({
-    color: model.upperColor,
-    roughness: 0.22,
-    metalness: 0.32,
+  const gangwayMat = new THREE.MeshStandardMaterial({
+    color: '#2c333c',
+    roughness: 0.78,
+    metalness: 0.12,
   });
-  const stripeMat = new THREE.MeshStandardMaterial({
-    color: model.stripeColor,
-    roughness: 0.26,
-    metalness: 0.3,
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: '#0b1420',
+    roughness: 0.04,
+    metalness: 0.15,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+    reflectivity: 1.0,
   });
-  const roofMat = new THREE.MeshStandardMaterial({
-    color: model.noseStyle === 'duckbill_e5' || model.noseStyle === 'sleek_e6' || model.noseStyle === 'one_motion_e7'
-      ? model.upperColor
-      : '#c2cbd4',
-    roughness: 0.34,
-    metalness: 0.35,
-  });
-  const glassMat = new THREE.MeshStandardMaterial({
-    color: '#0e1722',
-    roughness: 0.05,
-    metalness: 0.94,
+  const trimDarkMat = new THREE.MeshStandardMaterial({
+    color: '#1b222b',
+    roughness: 0.42,
+    metalness: 0.55,
   });
   const bogieMat = new THREE.MeshStandardMaterial({
-    color: '#262c34',
-    roughness: 0.72,
+    color: '#222830',
+    roughness: 0.75,
     metalness: 0.48,
   });
   const steelWheelMat = new THREE.MeshStandardMaterial({
@@ -330,13 +693,10 @@ function buildShinkansenTrain(model: TrainModelDef, isAI: boolean): ArticulatedT
     roughness: 0.26,
     metalness: 0.88,
   });
-  const coachSideMat = new THREE.MeshStandardMaterial({
-    map: livery.map,
-    emissiveMap: livery.emissiveMap,
-    emissive: new THREE.Color('#ffda99'),
-    emissiveIntensity: 0.16,
-    roughness: 0.22,
-    metalness: 0.26,
+  const ceramicInsMat = new THREE.MeshStandardMaterial({
+    color: '#7a2b1d',
+    roughness: 0.28,
+    metalness: 0.15,
   });
 
   const headlightLensMat = new THREE.MeshBasicMaterial({ color: '#f2f9ff' });
@@ -361,14 +721,16 @@ function buildShinkansenTrain(model: TrainModelDef, isAI: boolean): ArticulatedT
   const wheelGeo = new THREE.CylinderGeometry(0.43, 0.43, 0.16, 12);
   wheelGeo.rotateZ(Math.PI / 2);
   disposables.push(
-    bodyMat,
-    upperMat,
-    stripeMat,
-    roofMat,
+    coachSideMat,
+    noseFrontMat,
+    noseTailMat,
+    roofAccentMat,
+    gangwayMat,
     glassMat,
+    trimDarkMat,
     bogieMat,
     steelWheelMat,
-    coachSideMat,
+    ceramicInsMat,
     headlightLensMat,
     taillightLensMat,
     headlightGlowMat,
@@ -376,19 +738,21 @@ function buildShinkansenTrain(model: TrainModelDef, isAI: boolean): ArticulatedT
     wheelGeo
   );
 
-  // Shinkansen 5-car articulated streamliner (Lead Nose Car + 3 Intermediate Coaches + Tail Nose Car)
-  const totalCars = isAI ? 4 : model.coachCount + 1; // 5 cars for player
-  const carLen = 24.0;
-  const bodyW = 3.16; // Real wide 3.38m Shinkansen loading gauge feel!
-  const bodyH = 2.9;
+  // 5-car articulated Shinkansen streamliner (25.0m exact pitch; nose tip strictly at z = -12.5 -> s = physics.s!)
+  const totalCars = isAI ? 4 : model.coachCount + 1;
+  const carPitch = 25.0;
+  const interBodyLen = 24.5;
+  const noseLen = getShinkansenNoseLength(model.noseStyle);
+  const leadBodyLen = carPitch - noseLen; // So leadBody + noseLen === 25.0m EXACTLY!
 
-  const carBoxGeo = new THREE.BoxGeometry(bodyW, bodyH, carLen);
-  const leadBoxGeo = new THREE.BoxGeometry(bodyW, bodyH, carLen - 5.2);
-  const bellowsGeo = new THREE.BoxGeometry(2.65, 2.6, 1.08);
-  const carMats = [coachSideMat, coachSideMat, roofMat, bogieMat, bodyMat, bodyMat];
-  disposables.push(carBoxGeo, leadBoxGeo, bellowsGeo);
+  const interCoachGeo = createLoftedCoachGeo(interBodyLen, model.noseStyle, 0, 1);
+  const leadCoachGeo = createLoftedCoachGeo(leadBodyLen, model.noseStyle, 0.12, 1);
+  const tailCoachGeo = createLoftedCoachGeo(leadBodyLen, model.noseStyle, 0, 0.88);
+  const gangwayGeo = createContouredGangwayGeo(0.75, model.noseStyle);
+  const roofSpineGeo = new THREE.BoxGeometry(0.72, 0.14, interBodyLen - 1.2);
+  disposables.push(interCoachGeo, leadCoachGeo, tailCoachGeo, gangwayGeo, roofSpineGeo);
 
-  // Spotlights & volumetric cones mounted on Lead Car (Car 0)
+  // Spotlights & volumetric cones mounted cleanly at the nose headlights
   const coneGradCanvas = document.createElement('canvas');
   coneGradCanvas.width = 16;
   coneGradCanvas.height = 128;
@@ -400,7 +764,7 @@ function buildShinkansenTrain(model: TrainModelDef, isAI: boolean): ArticulatedT
   cgCtx.fillStyle = cg;
   cgCtx.fillRect(0, 0, 16, 128);
   const coneAlphaTex = new THREE.CanvasTexture(coneGradCanvas);
-  const coneGeo = new THREE.ConeGeometry(3.4, 38, 16, 1, true);
+  const coneGeo = new THREE.ConeGeometry(3.2, 36, 16, 1, true);
   coneGeo.rotateX(-Math.PI / 2);
   const coneMat = new THREE.MeshBasicMaterial({
     color: '#eef6ff',
@@ -415,20 +779,21 @@ function buildShinkansenTrain(model: TrainModelDef, isAI: boolean): ArticulatedT
 
   const headlightTarget = new THREE.Object3D();
   headlightTarget.position.set(0, 0.5, -75);
-  const headlightSpotL = new THREE.SpotLight('#eef6ff', isAI ? 0 : 140, 220, Math.PI / 7, 0.52, 1.28);
-  headlightSpotL.position.set(-0.8, 1.9, -13);
+  const headlightSpotL = new THREE.SpotLight('#eef6ff', isAI ? 0 : 120, 220, Math.PI / 7, 0.52, 1.28);
+  headlightSpotL.position.set(-0.85, 1.9, -12.6);
   headlightSpotL.target = headlightTarget;
-  const headlightSpotR = new THREE.SpotLight('#eef6ff', isAI ? 0 : 140, 220, Math.PI / 7, 0.52, 1.28);
-  headlightSpotR.position.set(0.8, 1.9, -13);
+  const headlightSpotR = new THREE.SpotLight('#eef6ff', isAI ? 0 : 120, 220, Math.PI / 7, 0.52, 1.28);
+  headlightSpotR.position.set(0.85, 1.9, -12.6);
   headlightSpotR.target = headlightTarget;
 
   const coneL = new THREE.Mesh(coneGeo, coneMat);
-  coneL.position.set(-0.85, 1.95, -31);
+  coneL.position.set(-0.85, 1.9, -30);
   const coneR = new THREE.Mesh(coneGeo, coneMat);
-  coneR.position.set(0.85, 1.95, -31);
+  coneR.position.set(0.85, 1.9, -30);
   const headlightCones = [coneL, coneR];
-
   const headlightHalos: THREE.Sprite[] = [];
+
+  const seamZ = -carPitch * 0.5 + noseLen; // Nose starts here and extends to EXACTLY -carPitch * 0.5 (-12.5)!
 
   for (let i = 0; i < totalCars; i++) {
     const car = new THREE.Group();
@@ -436,69 +801,133 @@ function buildShinkansenTrain(model: TrainModelDef, isAI: boolean): ArticulatedT
     const isTail = i === totalCars - 1;
 
     if (isLead) {
-      const shell = new THREE.Mesh(leadBoxGeo, carMats);
-      shell.position.set(0, 2.28, 2.6);
+      // Rear passenger half of lead car: [seamZ .. +12.5], centered at (seamZ + 12.5)/2 = noseLen * 0.5
+      const shell = new THREE.Mesh(leadCoachGeo, coachSideMat);
+      shell.position.set(0, 0, noseLen * 0.5);
       shell.castShadow = !isAI;
 
-      const nose = buildShinkansenNose(model, bodyMat, upperMat, stripeMat, glassMat, headlightLensMat, false, disposables);
-      nose.position.set(0, 0.15, -(carLen - 5.2) * 0.5 + 2.6);
+      const { group: nose, lightPos } = buildShinkansenNoseAssembly(
+        model,
+        noseLen,
+        noseFrontMat,
+        glassMat,
+        trimDarkMat,
+        headlightLensMat,
+        false,
+        disposables
+      );
+      nose.position.set(0, 0, seamZ);
 
-      // Luminous front LED halos
+      // Luminous front LED halos locked directly onto the surface-mounted headlight pods!
       const hL = new THREE.Sprite(headlightGlowMat);
-      hL.position.set(-0.85, 2.05, -10.8);
-      hL.scale.set(2.0, 2.0, 1);
+      hL.position.set(-lightPos.x * 0.96, lightPos.y, seamZ + lightPos.z - 0.35);
+      hL.scale.set(1.65, 1.65, 1);
       const hR = new THREE.Sprite(headlightGlowMat);
-      hR.position.set(0.85, 2.05, -10.8);
-      hR.scale.set(2.0, 2.0, 1);
+      hR.position.set(lightPos.x * 0.96, lightPos.y, seamZ + lightPos.z - 0.35);
+      hR.scale.set(1.65, 1.65, 1);
       headlightHalos.push(hL, hR);
 
       car.add(shell, nose, hL, hR, coneL, coneR, headlightTarget, headlightSpotL, headlightSpotR);
     } else if (isTail) {
-      const shell = new THREE.Mesh(leadBoxGeo, carMats);
-      shell.position.set(0, 2.28, -2.6);
+      const shell = new THREE.Mesh(tailCoachGeo, coachSideMat);
+      shell.position.set(0, 0, -noseLen * 0.5);
       shell.castShadow = !isAI;
 
-      const tailNose = buildShinkansenNose(model, bodyMat, upperMat, stripeMat, glassMat, taillightLensMat, true, disposables);
-      tailNose.position.set(0, 0.15, (carLen - 5.2) * 0.5 - 2.6);
+      const { group: tailNose, lightPos } = buildShinkansenNoseAssembly(
+        model,
+        noseLen,
+        noseTailMat,
+        glassMat,
+        trimDarkMat,
+        taillightLensMat,
+        true,
+        disposables
+      );
+      tailNose.position.set(0, 0, -seamZ);
 
       const tL = new THREE.Sprite(taillightGlowMat);
-      tL.position.set(-0.85, 2.05, 10.8);
-      tL.scale.set(1.8, 1.8, 1);
+      tL.position.set(-lightPos.x * 0.96, lightPos.y, -seamZ - lightPos.z + 0.35);
+      tL.scale.set(1.55, 1.55, 1);
       const tR = new THREE.Sprite(taillightGlowMat);
-      tR.position.set(0.85, 2.05, 10.8);
-      tR.scale.set(1.8, 1.8, 1);
+      tR.position.set(lightPos.x * 0.96, lightPos.y, -seamZ - lightPos.z + 0.35);
+      tR.scale.set(1.55, 1.55, 1);
 
-      const bellows = new THREE.Mesh(bellowsGeo, bogieMat);
-      bellows.position.set(0, 2.25, -carLen * 0.5 - 0.35);
+      const gangway = new THREE.Mesh(gangwayGeo, gangwayMat);
+      gangway.position.set(0, 0, -carPitch * 0.5);
 
-      car.add(shell, tailNose, tL, tR, bellows);
+      car.add(shell, tailNose, tL, tR, gangway);
     } else {
-      const shell = new THREE.Mesh(carBoxGeo, carMats);
-      shell.position.set(0, 2.28, 0);
+      const shell = new THREE.Mesh(interCoachGeo, coachSideMat);
       shell.castShadow = !isAI;
 
-      const bellows = new THREE.Mesh(bellowsGeo, bogieMat);
-      bellows.position.set(0, 2.25, -carLen * 0.5 - 0.35);
-      car.add(shell, bellows);
+      const spine = new THREE.Mesh(roofSpineGeo, roofAccentMat);
+      spine.position.set(0, 3.74, 0);
 
-      // Single-arm aerodynamic acoustic pantograph + shroud on Car 1
-      if (i === 1) {
-        const shroud = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.34, 4.4), roofMat);
-        shroud.position.set(0, 3.9, 0);
-        const arm1 = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 2.2), steelWheelMat);
-        arm1.position.set(0, 4.45, 0.25);
-        arm1.rotation.x = -0.45;
-        const bow = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.07, 0.22), bogieMat);
-        bow.position.set(0, 5.22, -0.45);
-        car.add(shroud, arm1, bow);
-        disposables.push(shroud.geometry, arm1.geometry, bow.geometry);
+      const gangway = new THREE.Mesh(gangwayGeo, gangwayMat);
+      gangway.position.set(0, 0, -carPitch * 0.5);
+
+      car.add(shell, spine, gangway);
+
+      // Authentic Shinkansen Single-Arm Pantograph + Sculpted Acoustic Noise Shields on Car 1 & Car 3!
+      if (i === 1 || (totalCars >= 5 && i === 3)) {
+        const panto = new THREE.Group();
+        panto.position.set(0, 3.74, 0);
+
+        // Twin wedge-shaped Shinkansen aerodynamic pantograph noise baffles flanking the base
+        const shieldGeo = new THREE.BoxGeometry(0.14, 0.52, 4.6);
+        const sL = new THREE.Mesh(shieldGeo, roofAccentMat);
+        sL.position.set(-0.98, 0.24, 0);
+        const sR = sL.clone();
+        sR.position.x = 0.98;
+        panto.add(sL, sR);
+        disposables.push(shieldGeo);
+
+        // Ceramic high-voltage roof insulators
+        const insGeo = new THREE.CylinderGeometry(0.08, 0.1, 0.22, 8);
+        for (const iz of [-0.65, 0.65]) {
+          for (const ix of [-0.36, 0.36]) {
+            const ins = new THREE.Mesh(insGeo, ceramicInsMat);
+            ins.position.set(ix, 0.11, iz);
+            panto.add(ins);
+          }
+        }
+        disposables.push(insGeo);
+
+        if (model.noseStyle === 'needle_500') {
+          // Iconic Series 500 sleek T-wing owl-feather pantograph!
+          const mastGeo = new THREE.BoxGeometry(0.14, 1.48, 0.42);
+          const mast = new THREE.Mesh(mastGeo, steelWheelMat);
+          mast.position.set(0, 0.84, 0);
+          mast.rotation.x = -0.18;
+          const wingGeo = new THREE.BoxGeometry(1.72, 0.08, 0.34);
+          const wing = new THREE.Mesh(wingGeo, trimDarkMat);
+          wing.position.set(0, 1.56, -0.16);
+          panto.add(mast, wing);
+          disposables.push(mastGeo, wingGeo);
+        } else {
+          // Modern single-arm high-speed acoustic pantograph touching 5.35m wire!
+          const lowerArmGeo = new THREE.BoxGeometry(0.08, 0.08, 1.95);
+          const lowerArm = new THREE.Mesh(lowerArmGeo, steelWheelMat);
+          lowerArm.position.set(0, 0.56, 0.32);
+          lowerArm.rotation.x = -0.44;
+          const upperArmGeo = new THREE.BoxGeometry(0.06, 0.06, 1.95);
+          const upperArm = new THREE.Mesh(upperArmGeo, steelWheelMat);
+          upperArm.position.set(0, 1.24, 0.22);
+          upperArm.rotation.x = 0.38;
+          const bowGeo = new THREE.BoxGeometry(1.56, 0.07, 0.26);
+          const bow = new THREE.Mesh(bowGeo, trimDarkMat);
+          bow.position.set(0, 1.58, -0.45);
+          panto.add(lowerArm, upperArm, bow);
+          disposables.push(lowerArmGeo, upperArmGeo, bowGeo);
+        }
+        car.add(panto);
       }
     }
 
     const bF = createDetailedBogie(bogieMat, steelWheelMat, wheelGeo, disposables);
-    bF.position.z = -7.8;
+    bF.position.z = isLead ? -3.8 : -8.5;
     const bR = createDetailedBogie(bogieMat, steelWheelMat, wheelGeo, disposables);
-    bR.position.z = 7.8;
+    bR.position.z = isTail ? 3.8 : 8.5;
     car.add(bF, bR);
 
     root.add(car);
@@ -514,11 +943,11 @@ function buildShinkansenTrain(model: TrainModelDef, isAI: boolean): ArticulatedT
     nightOrTunnelGlow: number
   ): void => {
     const dir = facingForward ? 1 : -1;
-    let cursorRearS = noseS;
+    let cursorFrontS = noseS;
     for (let i = 0; i < cars.length; i++) {
-      const centerS = cursorRearS - dir * (carLen * 0.5);
-      alignCarOnSpline(cars[i], route, centerS, 7.8, lateralOffset, facingForward);
-      cursorRearS -= dir * (carLen + 0.75);
+      const centerS = cursorFrontS - dir * (carPitch * 0.5);
+      alignCarOnSpline(cars[i], route, centerS, 8.2, lateralOffset, facingForward);
+      cursorFrontS -= dir * carPitch;
     }
 
     const beamMult = headlightsMode === 2 ? 1.0 : headlightsMode === 1 ? 0.45 : 0.0;
@@ -537,7 +966,7 @@ function buildShinkansenTrain(model: TrainModelDef, isAI: boolean): ArticulatedT
       (c.material as THREE.MeshBasicMaterial).opacity = isAI ? Math.min(0.08, coneOp + 0.04) : coneOp;
     }
     headlightLensMat.color.set(beamMult > 0 ? '#f2f9ff' : '#3a424d');
-    coachSideMat.emissiveIntensity = 0.18 + nightOrTunnelGlow * 1.48;
+    coachSideMat.emissiveIntensity = 0.16 + nightOrTunnelGlow * 1.48;
   };
 
   return {

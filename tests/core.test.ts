@@ -3,6 +3,11 @@ import { createAlpineRoute } from '../src/core/route.ts';
 import { createJapanShinkansenRoute } from '../src/core/japanRoute.ts';
 import { SHINKANSEN_MODELS, getTrainModel } from '../src/core/trains.ts';
 import {
+  createLoftedCoachGeo,
+  createLoftedShinkansenNoseGeo,
+  getShinkansenNoseLength,
+} from '../src/render/trainBuilder.ts';
+import {
   RailPhysicsEngine,
   createInitialControls,
   createInitialPhysicsState,
@@ -90,6 +95,68 @@ describe('Japan Shinkansen Corridor & 6 High-Speed Models', () => {
     const uniqueNoseStyles = new Set(SHINKANSEN_MODELS.map((m) => m.noseStyle));
     expect(uniqueNoseStyles.size).toBe(6);
     expect(getScenariosForRegion('japan').length).toBe(4);
+  });
+
+  it('generates outward-facing lofted 3D fuselage and nose meshes strictly aligned to physics.s for all 6 models', () => {
+    for (const m of SHINKANSEN_MODELS) {
+      const noseLen = getShinkansenNoseLength(m.noseStyle);
+      const noseGeo = createLoftedShinkansenNoseGeo(m.noseStyle, noseLen);
+      const coachGeo = createLoftedCoachGeo(24.5, m.noseStyle, 0, 1);
+
+      const nPos = noseGeo.getAttribute('position');
+      const nNorm = noseGeo.getAttribute('normal');
+      let minZ = Infinity;
+      let outwardSum = 0;
+      let count = 0;
+      for (let i = 0; i < nPos.count; i++) {
+        const x = nPos.getX(i);
+        const y = nPos.getY(i);
+        const z = nPos.getZ(i);
+        const nx = nNorm.getX(i);
+        const ny = nNorm.getY(i);
+        const nz = nNorm.getZ(i);
+        expect(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)).toBe(true);
+        expect(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz)).toBe(true);
+        if (z < minZ) minZ = z;
+        // Strict outward check: flanks must point outward in X, roof crown must point upward in Y!
+        if (ny > -0.5 && Math.abs(x) > 0.35 && y > 1.1 && y < 2.0) {
+          expect(nx * Math.sign(x)).toBeGreaterThan(0);
+        }
+        if (y > 3.3 && Math.abs(x) < 0.4) {
+          expect(ny).toBeGreaterThan(0.45);
+        }
+        if (y > 0.6 && Math.abs(x) > 0.15) {
+          const rx = x;
+          const ry = y - 1.5;
+          const rLen = Math.hypot(rx, ry) || 1;
+          outwardSum += (rx * nx + ry * ny) / rLen;
+          count++;
+        }
+      }
+      // Exact tip at -noseLen -> placed at seamZ = -12.5 + noseLen -> physical tip strictly at -12.5 (physics.s)
+      expect(minZ).toBeCloseTo(-noseLen, 4);
+      expect(outwardSum / count).toBeGreaterThan(0.65);
+
+      const cPos = coachGeo.getAttribute('position');
+      const cNorm = coachGeo.getAttribute('normal');
+      let cOut = 0;
+      let cCount = 0;
+      for (let i = 0; i < cPos.count; i++) {
+        const x = cPos.getX(i);
+        const y = cPos.getY(i);
+        const z = cPos.getZ(i);
+        if (Math.abs(z) < 12.0 && y > 0.6 && Math.abs(x) > 0.2) {
+          const rx = x;
+          const ry = y - 1.8;
+          const rLen = Math.hypot(rx, ry) || 1;
+          cOut += (rx * cNorm.getX(i) + ry * cNorm.getY(i)) / rLen;
+          cCount++;
+        }
+      }
+      expect(cOut / cCount).toBeGreaterThan(0.85);
+      noseGeo.dispose();
+      coachGeo.dispose();
+    }
   });
 
   it('accelerates the E5 Hayabusa Shinkansen cleanly above 290 km/h', () => {

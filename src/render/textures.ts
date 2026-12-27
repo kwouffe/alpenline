@@ -761,13 +761,13 @@ export function createLocoSideTexture(isAI: boolean): { map: THREE.CanvasTexture
 /**
  * High-resolution backlit ETCS DMI display texture for the 3D physical cab desk screen.
  */
-export function createCabDmiScreenTexture(): THREE.CanvasTexture {
+export function createCabDmiScreenTexture(isJapan = false, trainCode = 'IC-81'): THREE.CanvasTexture {
   const { canvas, ctx } = makeCanvas(512, 192);
-  ctx.fillStyle = '#0b1420';
+  ctx.fillStyle = isJapan ? '#091522' : '#0b1420';
   ctx.fillRect(0, 0, 512, 192);
 
   // Subtle instrument dividers
-  ctx.strokeStyle = '#1f3652';
+  ctx.strokeStyle = isJapan ? '#1e4266' : '#1f3652';
   ctx.lineWidth = 3;
   ctx.strokeRect(6, 6, 500, 180);
   ctx.beginPath();
@@ -777,54 +777,54 @@ export function createCabDmiScreenTexture(): THREE.CanvasTexture {
   ctx.lineTo(355, 186);
   ctx.stroke();
 
-  // Miniature ETCS circular dial
+  // Miniature ETCS / ATC-NS circular dial
   ctx.strokeStyle = '#29496b';
   ctx.lineWidth = 10;
   ctx.beginPath();
   ctx.arc(98, 102, 54, Math.PI * 0.78, Math.PI * 2.22);
   ctx.stroke();
 
-  ctx.strokeStyle = '#36d684';
+  ctx.strokeStyle = isJapan ? '#3ec4ff' : '#36d684';
   ctx.lineWidth = 7;
   ctx.beginPath();
-  ctx.arc(98, 102, 54, Math.PI * 0.78, Math.PI * 1.45);
+  ctx.arc(98, 102, 54, Math.PI * 0.78, isJapan ? Math.PI * 1.75 : Math.PI * 1.45);
   ctx.stroke();
 
   ctx.fillStyle = '#dce8f5';
-  ctx.font = '700 22px "JetBrains Mono", monospace';
+  ctx.font = '700 21px "JetBrains Mono", monospace';
   ctx.textAlign = 'center';
-  ctx.fillText('ETCS L2', 98, 110);
+  ctx.fillText(isJapan ? 'ATC-NS' : 'ETCS L2', 98, 110);
 
   // Center planning area bars
   ctx.textAlign = 'left';
   ctx.fillStyle = '#6c92b8';
   ctx.font = '600 14px "JetBrains Mono", monospace';
-  ctx.fillText('PROFIL VOIE', 206, 34);
-  ctx.fillStyle = '#2a5a85';
+  ctx.fillText(isJapan ? 'TOKAIDO–FUJI' : 'PROFIL VOIE', 206, 34);
+  ctx.fillStyle = isJapan ? '#1f70c7' : '#2a5a85';
   ctx.fillRect(206, 52, 130, 14);
   ctx.fillStyle = '#2ed47a';
-  ctx.fillRect(206, 80, 96, 14);
-  ctx.fillStyle = '#f0b429';
-  ctx.fillRect(206, 108, 64, 14);
+  ctx.fillRect(206, 80, isJapan ? 116 : 96, 14);
+  ctx.fillStyle = isJapan ? '#3ec4ff' : '#f0b429';
+  ctx.fillRect(206, 108, isJapan ? 88 : 64, 14);
   ctx.fillStyle = '#7ea6cc';
-  ctx.fillText('CG 5.0 · CF 0.0', 206, 158);
+  ctx.fillText(isJapan ? 'EMU REGEN · OK' : 'CG 5.0 · CF 0.0', 206, 158);
 
   // Right status lamps
-  ctx.fillStyle = '#2ed47a';
-  ctx.fillRect(376, 32, 108, 28);
-  ctx.fillStyle = '#08131d';
-  ctx.font = '700 15px "JetBrains Mono", monospace';
-  ctx.fillText('KVB ACTIF', 386, 52);
+  ctx.fillStyle = isJapan ? '#28b9ff' : '#2ed47a';
+  ctx.fillRect(372, 32, 120, 28);
+  ctx.fillStyle = '#07131f';
+  ctx.font = '700 14px "JetBrains Mono", monospace';
+  ctx.fillText(isJapan ? 'ATC ACTIF' : 'KVB ACTIF', 382, 51);
 
   ctx.fillStyle = '#1b314a';
-  ctx.fillRect(376, 74, 108, 28);
+  ctx.fillRect(372, 74, 120, 28);
   ctx.fillStyle = '#a3c4e6';
-  ctx.fillText('15 kV 16.7Hz', 382, 93);
+  ctx.fillText(isJapan ? '25 kV 60Hz' : '15 kV 16.7Hz', 380, 93);
 
   ctx.fillStyle = '#1b314a';
-  ctx.fillRect(376, 116, 108, 28);
-  ctx.fillStyle = '#a3c4e6';
-  ctx.fillText('IC-81 ALPES', 382, 135);
+  ctx.fillRect(372, 116, 120, 28);
+  ctx.fillStyle = '#d4e9ff';
+  ctx.fillText(isJapan ? `JR ${trainCode}` : 'IC-81 ALPES', 380, 135);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -905,8 +905,10 @@ export function createSwissClockTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Procedural Shinkansen passenger car livery supporting all 6 Japanese high-speed models
- * (N700S, E5 Hayabusa, E6 Komachi, Series 500, E7 Kagayaki, Series 0 Hikari).
+ * High-resolution 2048x512 curved-fuselage Shinkansen livery (mapped symmetrically from
+ * bottom skirt v=0 [y=512] -> windows v=0.5 [y=256] -> vaulted roof crown v=1 [y=0]).
+ * Includes subtle aluminum panel seams bump map, pressure-sealed windows with headrests,
+ * Japanese LED destination boards, plug doors, and authentic 6-model JR liveries!
  */
 export function createShinkansenCoachTexture(model: {
   code: string;
@@ -916,104 +918,498 @@ export function createShinkansenCoachTexture(model: {
   accentColor: string;
   skirtColor: string;
   noseStyle: string;
-}): { map: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture } {
+}): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture } {
+  const w = 2048;
+  const h = 512;
+  const { canvas, ctx } = makeCanvas(w, h);
+  const { canvas: bCanvas, ctx: bCtx } = makeCanvas(w, h);
+  const { canvas: eCanvas, ctx: eCtx } = makeCanvas(w, h);
+
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, w, h);
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, w, h);
+
+  // 1. Base Pearl / Metallic Aluminum Fuselage Shell
+  ctx.fillStyle = model.bodyColor;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle curved fuselage vertical shading (brighter upper shoulder, softer lower tumblehome)
+  const shellGrad = ctx.createLinearGradient(0, 0, 0, h);
+  shellGrad.addColorStop(0.0, 'rgba(255,255,255,0.06)');
+  shellGrad.addColorStop(0.22, 'rgba(255,255,255,0.14)');
+  shellGrad.addColorStop(0.55, 'rgba(0,0,0,0.0)');
+  shellGrad.addColorStop(0.84, 'rgba(0,0,0,0.12)');
+  shellGrad.addColorStop(1.0, 'rgba(0,0,0,0.28)');
+  ctx.fillStyle = shellGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // 2. Authentic Per-Series Livery Bands (pixel-aligned with createShinkansenNoseTexture!)
+  const style = model.noseStyle;
+  if (style === 'duckbill_e5') {
+    // E5 Hayabusa: Tokiwa Emerald Green upper crown (y 0..274) + Hayate Magenta Pink beltline + Hiun White lower
+    ctx.fillStyle = model.upperColor;
+    ctx.fillRect(0, 0, w, 274);
+    ctx.fillStyle = model.stripeColor;
+    ctx.fillRect(0, 274, w, 22);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 296, w, 4);
+  } else if (style === 'sleek_e6') {
+    // E6 Komachi: Akita Crimson upper roof/crown (y 0..220) + Arrow Silver pinstripe + Pearl White body
+    ctx.fillStyle = model.upperColor;
+    ctx.fillRect(0, 0, w, 224);
+    ctx.fillStyle = '#c9d2dc';
+    ctx.fillRect(0, 224, w, 14);
+    ctx.fillStyle = model.stripeColor;
+    ctx.fillRect(0, 238, w, 8);
+  } else if (style === 'one_motion_e7') {
+    // E7/W7 Kagayaki: Hokuriku Sky Blue crown (y 0..176) + Copper-Gold ribbon + Ivory body + thin blue pin
+    ctx.fillStyle = model.upperColor;
+    ctx.fillRect(0, 0, w, 176);
+    ctx.fillStyle = model.stripeColor;
+    ctx.fillRect(0, 176, w, 14);
+    ctx.fillStyle = model.stripeColor;
+    ctx.fillRect(0, 316, w, 18);
+    ctx.fillStyle = model.upperColor;
+    ctx.fillRect(0, 338, w, 9);
+  } else if (style === 'needle_500') {
+    // Series 500: Deep JR West Cobalt dorsal crown + metallic aluminum flanks + broad dark window fascia + cobalt belt
+    ctx.fillStyle = model.upperColor;
+    ctx.fillRect(0, 0, w, 142);
+    ctx.fillStyle = '#1b2638';
+    ctx.fillRect(0, 214, w, 92);
+    ctx.fillStyle = model.stripeColor;
+    ctx.fillRect(0, 306, w, 24);
+    ctx.fillStyle = model.accentColor;
+    ctx.fillRect(0, 330, w, 8);
+  } else if (style === 'bullet_0') {
+    // Series 0 Hikari 1964: Iconic thick Tokaido Blue window band + lower narrow blue stripe on pure cream-white
+    ctx.fillStyle = '#d4dae0';
+    ctx.fillRect(0, 0, w, 94);
+    ctx.fillStyle = model.stripeColor;
+    ctx.fillRect(0, 204, w, 114);
+    ctx.fillStyle = model.stripeColor;
+    ctx.fillRect(0, 356, w, 18);
+  } else {
+    // N700S Supreme: Pure pearl white fuselage + subtle grey roof deck + iconic JR Central dual cobalt stripes
+    ctx.fillStyle = '#d8dee6';
+    ctx.fillRect(0, 0, w, 84);
+    ctx.fillStyle = model.stripeColor;
+    ctx.fillRect(0, 314, w, 18);
+    ctx.fillStyle = model.accentColor;
+    ctx.fillRect(0, 340, w, 9);
+  }
+
+  // Subtle roof technical crown strip & longitudinal panel seams (y 0..84)
+  ctx.fillStyle = 'rgba(0,0,0,0.09)';
+  ctx.fillRect(0, 0, w, 24);
+  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  ctx.fillRect(0, 24, w, 4);
+
+  // Smooth aerodynamic lower bogie skirt & recessed equipment louvers (y 398..512)
+  ctx.fillStyle = model.skirtColor;
+  ctx.fillRect(0, 398, w, 114);
+  ctx.fillStyle = 'rgba(10,16,24,0.38)';
+  ctx.fillRect(0, 396, w, 5);
+  bCtx.fillStyle = '#404040';
+  bCtx.fillRect(0, 396, w, 5);
+
+  // Subtle underbody inspection hatches & cooling grilles along lower skirt
+  for (let gx = 160; gx < w - 160; gx += 220) {
+    ctx.strokeStyle = 'rgba(20,30,42,0.28)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(gx, 412, 148, 56);
+    bCtx.strokeStyle = '#555555';
+    bCtx.strokeRect(gx, 412, 148, 56);
+    // Fine horizontal ventilation louvers
+    ctx.fillStyle = 'rgba(15,22,30,0.28)';
+    for (let ly = 422; ly < 458; ly += 8) {
+      ctx.fillRect(gx + 18, ly, 112, 3);
+    }
+  }
+
+  // Bogie wheel-well recessed dark shadow arches at front & rear bogie stations
+  for (const bx of [295, w - 295]) {
+    ctx.fillStyle = 'rgba(12,16,22,0.72)';
+    ctx.beginPath();
+    ctx.roundRect(bx - 120, 444, 240, 68, [26, 26, 0, 0]);
+    ctx.fill();
+  }
+
+  // 3. Authentic Compact Pressure-Sealed Shinkansen Passenger Windows (16 windows per car!)
+  const winCount = 16;
+  const startX = 188;
+  const spanW = w - startX * 2;
+  const step = spanW / winCount;
+
+  for (let i = 0; i < winCount; i++) {
+    const wx = startX + i * step + 12;
+    const ww = step - 24;
+    const wy = 228;
+    const wh = 62;
+
+    // Outer recessed rubber/aluminum pressure seal frame
+    ctx.fillStyle = '#1b242f';
+    ctx.beginPath();
+    ctx.roundRect(wx - 4, wy - 4, ww + 8, wh + 8, 12);
+    ctx.fill();
+    bCtx.fillStyle = '#484848';
+    bCtx.beginPath();
+    bCtx.roundRect(wx - 4, wy - 4, ww + 8, wh + 8, 12);
+    bCtx.fill();
+
+    // Tinted UV-reflective Shinkansen double-pane glass
+    const wg = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+    wg.addColorStop(0.0, '#46617d');
+    wg.addColorStop(0.32, '#1c2b3d');
+    wg.addColorStop(0.75, '#0e1722');
+    wg.addColorStop(1.0, '#1e2f42');
+    ctx.fillStyle = wg;
+    ctx.beginPath();
+    ctx.roundRect(wx, wy, ww, wh, 9);
+    ctx.fill();
+
+    // Subtle diagonal glass specular reflection streak + faint interior seat headrest silhouettes
+    ctx.fillStyle = 'rgba(205, 228, 250, 0.16)';
+    ctx.beginPath();
+    ctx.moveTo(wx + 6, wy + 2);
+    ctx.lineTo(wx + 24, wy + 2);
+    ctx.lineTo(wx + 12, wy + wh - 2);
+    ctx.lineTo(wx + 2, wy + wh - 2);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(215, 220, 228, 0.14)';
+    ctx.fillRect(wx + 12, wy + 34, 14, 24);
+    ctx.fillRect(wx + ww - 26, wy + 34, 14, 24);
+
+    // Crisp metallic outer bezel highlight
+    ctx.strokeStyle = 'rgba(215,228,242,0.52)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(wx, wy, ww, wh, 9);
+    ctx.stroke();
+
+    // Warm Japanese cabin lighting emissive glow for night / Hakone tunnel
+    const eg = eCtx.createLinearGradient(wx, wy, wx, wy + wh);
+    eg.addColorStop(0, '#fff7e0');
+    eg.addColorStop(1, '#ebc078');
+    eCtx.fillStyle = eg;
+    eCtx.beginPath();
+    eCtx.roundRect(wx + 3, wy + 3, ww - 6, wh - 6, 7);
+    eCtx.fill();
+  }
+
+  // 4. Flush Plug Passenger Doors at Both Ends + Orange Door Status Indicator + LED Destination Board
+  const destMap: Record<string, string> = {
+    aero_n700s: 'のぞみ  NOZOMI',
+    duckbill_e5: 'はやぶさ  HAYABUSA',
+    sleek_e6: 'こまち  KOMACHI',
+    needle_500: 'のぞみ  500',
+    one_motion_e7: 'かがやき  KAGAYAKI',
+    bullet_0: 'ひかり  HIKARI',
+  };
+  const destLabel = destMap[style] ?? 'SHINKANSEN';
+
+  for (const dx of [46, w - 142]) {
+    ctx.strokeStyle = 'rgba(25,35,48,0.62)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(dx, 168, 94, 226, 8);
+    ctx.stroke();
+    bCtx.strokeStyle = '#383838';
+    bCtx.lineWidth = 4;
+    bCtx.strokeRect(dx, 168, 94, 226);
+
+    // Door window
+    ctx.fillStyle = '#172330';
+    ctx.beginPath();
+    ctx.roundRect(dx + 22, 222, 50, 74, 8);
+    ctx.fill();
+    eCtx.fillStyle = '#f5d28c';
+    eCtx.beginPath();
+    eCtx.roundRect(dx + 26, 226, 42, 66, 6);
+    eCtx.fill();
+
+    // Small flush door status LED lamp above door
+    ctx.fillStyle = '#e86830';
+    ctx.fillRect(dx + 38, 184, 18, 8);
+  }
+
+  // Illuminated JR LED destination display board beside front door
+  ctx.fillStyle = '#0d1117';
+  ctx.beginPath();
+  ctx.roundRect(w - 310, 312, 148, 32, 4);
+  ctx.fill();
+  ctx.fillStyle = '#ff9838';
+  ctx.font = '700 13px "Inter", "Space Grotesk", sans-serif';
+  ctx.fillText(destLabel, w - 302, 333);
+  eCtx.fillStyle = '#ff9838';
+  eCtx.fillRect(w - 304, 318, 136, 20);
+
+  // Subtle vertical aluminum fuselage body joint seams
+  ctx.strokeStyle = 'rgba(20,30,45,0.12)';
+  ctx.lineWidth = 2;
+  for (let sx = 170; sx < w - 120; sx += 260) {
+    ctx.beginPath();
+    ctx.moveTo(sx, 86);
+    ctx.lineTo(sx, 396);
+    ctx.stroke();
+  }
+
+  // Crisp subtle JR / Series branding emblem
+  ctx.fillStyle = style === 'needle_500' ? '#eef5ff' : '#18365c';
+  ctx.font = '700 22px "Space Grotesk", sans-serif';
+  ctx.fillText(`JR  SHINKANSEN  ${model.code}`, 196, 376);
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  const bumpMap = new THREE.CanvasTexture(bCanvas);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  const emissiveMap = new THREE.CanvasTexture(eCanvas);
+  emissiveMap.colorSpace = THREE.SRGBColorSpace;
+  return { map, bumpMap, emissiveMap };
+}
+
+/**
+ * Dedicated 1024x512 seamless nose-cone livery texture for our parametric lofted 3D Shinkansen noses.
+ * UV convention:
+ * - u = 0 (x = 0): Rear fuselage join (pixel-matched to createShinkansenCoachTexture!)
+ * - u = 1 (x = 1024): Aerodynamic nose tip
+ * - v = 1 (y = 0): Roof centerline / dorsal ridge
+ * - v = 0 (y = 512): Bottom underbody skirt
+ */
+export function createShinkansenNoseTexture(
+  model: {
+    code: string;
+    bodyColor: string;
+    upperColor: string;
+    stripeColor: string;
+    accentColor: string;
+    skirtColor: string;
+    noseStyle: string;
+  },
+  isTail: boolean
+): { map: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture } {
   const w = 1024;
-  const h = 256;
+  const h = 512;
   const { canvas, ctx } = makeCanvas(w, h);
   const { canvas: eCanvas, ctx: eCtx } = makeCanvas(w, h);
 
   eCtx.fillStyle = '#000000';
   eCtx.fillRect(0, 0, w, h);
 
-  // Main carbody shell
+  // Base body enamel
   ctx.fillStyle = model.bodyColor;
   ctx.fillRect(0, 0, w, h);
 
-  // Upper roof/cantrail band specific to each Shinkansen series!
-  if (model.noseStyle === 'duckbill_e5' || model.noseStyle === 'sleek_e6' || model.noseStyle === 'one_motion_e7') {
+  // Soft curved aerodynamic shading
+  const g = ctx.createLinearGradient(0, 0, 0, h);
+  g.addColorStop(0.0, 'rgba(255,255,255,0.08)');
+  g.addColorStop(0.24, 'rgba(255,255,255,0.14)');
+  g.addColorStop(0.58, 'rgba(0,0,0,0.0)');
+  g.addColorStop(0.85, 'rgba(0,0,0,0.14)');
+  g.addColorStop(1.0, 'rgba(0,0,0,0.30)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+
+  const style = model.noseStyle;
+
+  if (style === 'duckbill_e5') {
+    // E5 Hayabusa: Tokiwa Emerald Green sweeping cleanly all the way down the long duckbill to the prow!
     ctx.fillStyle = model.upperColor;
-    ctx.fillRect(0, 0, w, 92);
-    // Signature waist stripe (Hayate pink / Akita silver / Hokuriku copper-gold)
-    ctx.fillStyle = model.stripeColor;
-    ctx.fillRect(0, 92, w, 16);
-    ctx.fillStyle = model.accentColor;
-    ctx.fillRect(0, 108, w, 5);
-  } else if (model.noseStyle === 'needle_500') {
-    ctx.fillStyle = model.upperColor;
-    ctx.fillRect(0, 0, w, 72);
-    ctx.fillStyle = model.stripeColor;
-    ctx.fillRect(0, 128, w, 24);
-    ctx.fillStyle = model.accentColor;
-    ctx.fillRect(0, 152, w, 8);
-  } else if (model.noseStyle === 'bullet_0') {
-    // Classic 1964 Tokaido broad blue window band + lower pin-stripe
-    ctx.fillStyle = model.stripeColor;
-    ctx.fillRect(0, 74, w, 78);
-    ctx.fillStyle = model.stripeColor;
-    ctx.fillRect(0, 186, w, 14);
-  } else {
-    // N700S Supreme dual JR Central blue pinstripes below windows
-    ctx.fillStyle = model.stripeColor;
-    ctx.fillRect(0, 152, w, 14);
-    ctx.fillStyle = model.accentColor;
-    ctx.fillRect(0, 172, w, 7);
-  }
-
-  // Smooth aerodynamic underbody skirt
-  ctx.fillStyle = model.skirtColor;
-  ctx.fillRect(0, 212, w, 44);
-  ctx.fillStyle = 'rgba(0,0,0,0.16)';
-  ctx.fillRect(0, 210, w, 3);
-
-  // Authentic compact Shinkansen pressure-sealed passenger windows (14 sleek rounded windows!)
-  const winCount = 14;
-  const startX = 94;
-  const spanW = w - startX * 2;
-  const step = spanW / winCount;
-
-  for (let i = 0; i < winCount; i++) {
-    const wx = startX + i * step + 7;
-    const ww = step - 14;
-    const wy = 96;
-    const wh = 44;
-
-    const wg = ctx.createLinearGradient(wx, wy, wx, wy + wh);
-    wg.addColorStop(0, '#364d66');
-    wg.addColorStop(0.5, '#131d29');
-    wg.addColorStop(1, '#223142');
-    ctx.fillStyle = wg;
     ctx.beginPath();
-    ctx.roundRect(wx, wy, ww, wh, 6);
+    ctx.moveTo(0, 0);
+    ctx.lineTo(w, 0);
+    ctx.lineTo(w, 345);
+    ctx.bezierCurveTo(w * 0.72, 340, w * 0.35, 290, 0, 274);
+    ctx.closePath();
     ctx.fill();
-    ctx.strokeStyle = 'rgba(200,215,230,0.55)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
 
-    // Warm crisp cabin glow at night / inside Hakone tunnel
-    const eg = eCtx.createLinearGradient(wx, wy, wx, wy + wh);
-    eg.addColorStop(0, '#fff2d1');
-    eg.addColorStop(1, '#e8b668');
-    eCtx.fillStyle = eg;
-    eCtx.beginPath();
-    eCtx.roundRect(wx + 2, wy + 2, ww - 4, wh - 4, 4);
-    eCtx.fill();
+    // Sweeping Hayate Magenta Pink ribbon tapering gracefully along the lower cheek!
+    ctx.fillStyle = model.stripeColor;
+    ctx.beginPath();
+    ctx.moveTo(0, 274);
+    ctx.bezierCurveTo(w * 0.35, 290, w * 0.72, 340, w, 345);
+    ctx.lineTo(w, 362);
+    ctx.bezierCurveTo(w * 0.72, 360, w * 0.35, 312, 0, 296);
+    ctx.closePath();
+    ctx.fill();
+  } else if (style === 'sleek_e6') {
+    // E6 Komachi: Akita Crimson hood sweeping boldly down to the tip + Arrow Silver cheek curve
+    ctx.fillStyle = model.upperColor;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(w, 0);
+    ctx.lineTo(w, 330);
+    ctx.bezierCurveTo(w * 0.72, 322, w * 0.35, 250, 0, 224);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#cfd7e0';
+    ctx.beginPath();
+    ctx.moveTo(0, 224);
+    ctx.bezierCurveTo(w * 0.35, 250, w * 0.72, 322, w, 330);
+    ctx.lineTo(w, 344);
+    ctx.bezierCurveTo(w * 0.72, 338, w * 0.35, 268, 0, 246);
+    ctx.closePath();
+    ctx.fill();
+  } else if (style === 'one_motion_e7') {
+    // E7/W7 Kagayaki: Sweeping Sky Blue upper cap + Copper-Gold double arrow ribbon
+    ctx.fillStyle = model.upperColor;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(w, 0);
+    ctx.lineTo(w, 258);
+    ctx.bezierCurveTo(w * 0.68, 245, w * 0.34, 195, 0, 176);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = model.stripeColor;
+    ctx.beginPath();
+    ctx.moveTo(0, 176);
+    ctx.bezierCurveTo(w * 0.34, 195, w * 0.68, 245, w, 258);
+    ctx.lineTo(w, 274);
+    ctx.bezierCurveTo(w * 0.68, 260, w * 0.34, 210, 0, 190);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = model.stripeColor;
+    ctx.beginPath();
+    ctx.moveTo(0, 316);
+    ctx.bezierCurveTo(w * 0.45, 326, w * 0.78, 355, w * 0.94, 376);
+    ctx.lineTo(w * 0.9, 390);
+    ctx.bezierCurveTo(w * 0.74, 372, w * 0.42, 344, 0, 334);
+    ctx.closePath();
+    ctx.fill();
+  } else if (style === 'needle_500') {
+    // Series 500: Deep JR West Cobalt dorsal jet spine + dark fuselage window fascia tapering into the needle!
+    ctx.fillStyle = model.upperColor;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(w, 0);
+    ctx.lineTo(w, 235);
+    ctx.bezierCurveTo(w * 0.65, 210, w * 0.32, 160, 0, 142);
+    ctx.closePath();
+    ctx.fill();
+
+    // Sweeping jet side stripe
+    ctx.fillStyle = model.stripeColor;
+    ctx.beginPath();
+    ctx.moveTo(0, 306);
+    ctx.bezierCurveTo(w * 0.45, 316, w * 0.78, 344, w, 356);
+    ctx.lineTo(w, 378);
+    ctx.bezierCurveTo(w * 0.78, 368, w * 0.45, 340, 0, 330);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#1b2638';
+    ctx.beginPath();
+    ctx.moveTo(0, 214);
+    ctx.lineTo(w * 0.38, 214);
+    ctx.lineTo(w * 0.25, 306);
+    ctx.lineTo(0, 306);
+    ctx.closePath();
+    ctx.fill();
+  } else if (style === 'bullet_0') {
+    // Series 0 Hikari 1964: Bold Tokaido blue band tapering to classic front V-point + ivory acrylic nose dome!
+    ctx.fillStyle = '#d4dae0';
+    ctx.fillRect(0, 0, w * 0.42, 94);
+
+    ctx.fillStyle = model.stripeColor;
+    ctx.beginPath();
+    ctx.moveTo(0, 204);
+    ctx.lineTo(w * 0.76, 232);
+    ctx.lineTo(w * 0.84, 276);
+    ctx.lineTo(w * 0.72, 326);
+    ctx.lineTo(0, 318);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = model.stripeColor;
+    ctx.fillRect(0, 356, w * 0.82, 18);
+
+    // Classic translucent pearl-ivory acrylic nose dome cap + chrome ring seam at tip (u = 0.84..1.0)
+    ctx.fillStyle = '#faf9f3';
+    ctx.fillRect(w * 0.84, 0, w * 0.16, h);
+    ctx.fillStyle = '#8d9aa8';
+    ctx.fillRect(w * 0.835, 0, 7, h);
+    // Subtle warm backlit glow on classic 1964 nose cone tip
+    eCtx.fillStyle = '#2d281c';
+    eCtx.fillRect(w * 0.85, 110, w * 0.15, 290);
+  } else {
+    // N700S Dual Supreme Wing: Pure pearl white + iconic JR Central dual cobalt stripes curving down the nose cheeks!
+    ctx.fillStyle = '#d8dee6';
+    ctx.fillRect(0, 0, w * 0.32, 84);
+
+    ctx.fillStyle = model.stripeColor;
+    ctx.beginPath();
+    ctx.moveTo(0, 314);
+    ctx.bezierCurveTo(w * 0.38, 318, w * 0.72, 352, w * 0.94, 382);
+    ctx.lineTo(w * 0.91, 396);
+    ctx.bezierCurveTo(w * 0.70, 368, w * 0.36, 336, 0, 332);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = model.accentColor;
+    ctx.beginPath();
+    ctx.moveTo(0, 340);
+    ctx.bezierCurveTo(w * 0.36, 344, w * 0.68, 376, w * 0.89, 404);
+    ctx.lineTo(w * 0.86, 412);
+    ctx.bezierCurveTo(w * 0.66, 385, w * 0.34, 353, 0, 349);
+    ctx.closePath();
+    ctx.fill();
   }
 
-  // Flush plug passenger doors at both ends
-  for (const dx of [24, w - 72]) {
-    ctx.strokeStyle = 'rgba(30,40,55,0.45)';
+  // Lower aerodynamic skirt matching coach texture at y = 398..512
+  ctx.fillStyle = model.skirtColor;
+  ctx.beginPath();
+  ctx.moveTo(0, 398);
+  ctx.quadraticCurveTo(w * 0.6, 412, w, 444);
+  ctx.lineTo(w, h);
+  ctx.lineTo(0, h);
+  ctx.closePath();
+  ctx.fill();
+
+  // Coupler cover panel split seam near nose tip (signature Shinkansen nose detail!)
+  if (style !== 'bullet_0') {
+    ctx.strokeStyle = 'rgba(20,30,44,0.34)';
     ctx.lineWidth = 3;
-    ctx.strokeRect(dx, 56, 48, 154);
-    ctx.fillStyle = '#1b2836';
-    ctx.fillRect(dx + 12, 96, 24, 46);
-    eCtx.fillStyle = '#f0c47a';
-    eCtx.fillRect(dx + 14, 98, 20, 42);
+    ctx.beginPath();
+    ctx.moveTo(w * 0.78, 180);
+    ctx.quadraticCurveTo(w * 0.82, 300, w * 0.77, 435);
+    ctx.stroke();
   }
 
-  // Series emblem
-  ctx.fillStyle = model.noseStyle === 'needle_500' ? '#ffffff' : '#183254';
-  ctx.font = '700 18px "Space Grotesk", sans-serif';
-  ctx.fillText(`SHINKANSEN  ${model.code}`, 104, 198);
+  // Flush Crew Cab Side Window near rear of nose section (u = 0.08..0.24)
+  const cabWinX = style === 'bullet_0' ? 140 : 120;
+  const cabWinW = style === 'bullet_0' ? 128 : 112;
+  const cabWinY = style === 'needle_500' ? 168 : 186;
+  ctx.fillStyle = '#0d1724';
+  ctx.beginPath();
+  ctx.roundRect(cabWinX, cabWinY, cabWinW, 56, 12);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(210,226,242,0.52)';
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+
+  // Subtle recessed aerodynamic headlight / taillight bezel painted flush on nose shoulders
+  const lightU = style === 'bullet_0' ? 0.66 : style === 'needle_500' ? 0.56 : 0.54;
+  const lightY = style === 'bullet_0' ? 256 : style === 'duckbill_e5' ? 218 : 228;
+  const lx = w * lightU;
+  ctx.fillStyle = '#141c26';
+  ctx.beginPath();
+  ctx.roundRect(lx - 38, lightY - 14, 76, 28, 12);
+  ctx.fill();
+  ctx.fillStyle = isTail ? '#ff3030' : '#f4fbff';
+  ctx.beginPath();
+  ctx.roundRect(lx - 30, lightY - 8, 60, 16, 8);
+  ctx.fill();
+  eCtx.fillStyle = isTail ? '#ff2a2a' : '#e8f6ff';
+  eCtx.beginPath();
+  eCtx.roundRect(lx - 30, lightY - 8, 60, 16, 8);
+  eCtx.fill();
 
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;

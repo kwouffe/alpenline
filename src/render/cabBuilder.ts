@@ -4,6 +4,7 @@ import { createCabDmiScreenTexture, createConsoleTexture } from './textures.ts';
 
 export interface LocomotiveCab {
   root: THREE.Group;
+  setTrainStyle(isJapan: boolean, trainCode: string): void;
   update(
     physics: TrainPhysicsState,
     controls: TrainControls,
@@ -18,18 +19,19 @@ export interface LocomotiveCab {
 
 /**
  * High-detail 1st-person 3D Locomotive Driver Cab:
- * - Sculpted brushed-aluminum driver desk with high-res backlit ETCS DMI display & dual analog pressure dials
+ * - Sculpted brushed-aluminum driver desk with high-res backlit ETCS / ATC-NS DMI display & dual analog dials
  * - Chrome grab handles, beveled windshield mullions, sun visor, dual outward-parked windshield wipers
  * - Animated 3D Power/Dynamic & Air Brake handles with notched guide gates
- * - Real-time GLSL windshield raindrop shader that dynamically clears along the wiper arc in Alpine Storm!
+ * - Real-time GLSL windshield raindrop shader that dynamically clears along the wiper arc!
  */
 export function buildLocomotiveCab(): LocomotiveCab {
   const root = new THREE.Group();
   const disposables: Array<{ dispose(): void }> = [];
 
   const consoleTex = createConsoleTexture();
-  const dmiScreenTex = createCabDmiScreenTexture();
-  disposables.push(consoleTex, dmiScreenTex);
+  let dmiScreenTex = createCabDmiScreenTexture(false, 'IC-81');
+  let activeCabStyleKey = 'alpine:IC-81';
+  disposables.push(consoleTex);
 
   const frameMat = new THREE.MeshStandardMaterial({
     color: '#1b2027',
@@ -332,13 +334,26 @@ export function buildLocomotiveCab(): LocomotiveCab {
     cabLamp.intensity = 0.28 + nightFactor * 0.68;
   };
 
+  const setTrainStyle = (isJapan: boolean, trainCode: string): void => {
+    const key = `${isJapan ? 'japan' : 'alpine'}:${trainCode}`;
+    if (key === activeCabStyleKey) return;
+    activeCabStyleKey = key;
+    const prev = dmiScreenTex;
+    dmiScreenTex = createCabDmiScreenTexture(isJapan, trainCode);
+    etcsScreenMat.map = dmiScreenTex;
+    etcsScreenMat.needsUpdate = true;
+    prev.dispose();
+  };
+
   return {
     root,
+    setTrainStyle,
     update,
     setVisible: (v: boolean) => {
       root.visible = v;
     },
     dispose: () => {
+      dmiScreenTex.dispose();
       for (const d of disposables) d.dispose();
     },
   };
