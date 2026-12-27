@@ -78,7 +78,7 @@ export class SceneManager {
   }
 
   loadScenarioEnvironment(scenario: ScenarioDef): void {
-    this.skyWeather.applyScenario(scenario);
+    this.skyWeather.applyScenario(scenario, this.renderer);
 
     // Rebuild static world meshes when weather biome OR language (3D signage) changes
     const biomeKey = `${scenario.weather}:${getLang()}`;
@@ -99,9 +99,9 @@ export class SceneManager {
     const targetDpr =
       preset === 'high' ? Math.min(rawDpr, 2.0) : preset === 'medium' ? Math.min(rawDpr, 1.45) : 1.0;
     this.renderer.setPixelRatio(targetDpr);
-    const shadows = preset === 'high';
+    const shadows = preset !== 'eco';
     this.renderer.shadowMap.enabled = shadows;
-    this.skyWeather.setShadowsEnabled(shadows);
+    this.skyWeather.setShadowsEnabled(shadows, preset === 'high');
     this.handleResize();
   }
 
@@ -159,13 +159,12 @@ export class SceneManager {
       sp.y + 12.5 + Math.sin(elapsedSec * 0.25) * 2.0,
       sp.z + rz * camLat + sp.tz * camAhead
     );
-    // Slight look offset frames the train & stone viaduct heroically in the open right side on desktop
     this.camera.lookAt(sp.x - sp.tx * 8, sp.y + 1.8, sp.z - sp.tz * 8);
     this.camera.fov = 52;
     this.camera.updateProjectionMatrix();
 
     if (this.world) {
-      this.world.updateDynamic(demoS, {}, isNight, elapsedSec, dt);
+      this.world.updateDynamic(demoS, {}, isNight, elapsedSec, dt, this.skyWeather.getSunDirection());
     }
     this.skyWeather.update(this.camera.position, 0, dt, elapsedSec);
     this.renderer.render(this.scene, this.camera);
@@ -186,7 +185,6 @@ export class SceneManager {
     const isNight = scenario.weather === 'night';
     const nightOrTunnel = Math.max(isNight ? 1.0 : 0.0, physics.tunnelFactor);
 
-    // 1. Update player & AI train poses
     this.playerTrain.setVisible(this.cameraMode !== 'cab');
     this.playerTrain.updatePose(this.route, physics.s, 0, true, controls.headlights, nightOrTunnel);
 
@@ -202,12 +200,10 @@ export class SceneManager {
       );
     }
 
-    // 2. Position Camera & 3D Cab based on active CameraMode
     const noseSp = this.route.spline.sampleAt(physics.s - 1.5);
     const eyeHeight = 3.12 + physics.cabBounce;
     const eyeLat = physics.cabSway;
 
-    // Gentle speed-responsive FOV boost (60° -> 68°) for thrilling sense of speed
     const targetFov =
       this.cameraMode === 'cab' || this.cameraMode === 'nose'
         ? 60 + Math.min(8, Math.abs(physics.speedKmh) * 0.065)
@@ -219,9 +215,7 @@ export class SceneManager {
 
     if (this.cameraMode === 'cab') {
       this.cab.setVisible(true);
-      // Keep player locomotive headlights active even while loco exterior shell is hidden!
       this.playerTrain.setVisible(true);
-      // Hide only car 0 exterior shell mesh inside cab view? Keep loco hidden except headlights by positioning camera cleanly ahead of loco nose interior!
       this.playerTrain.cars[0].visible = false;
       for (let i = 1; i < this.playerTrain.cars.length; i++) {
         this.playerTrain.cars[i].visible = true;
@@ -250,10 +244,16 @@ export class SceneManager {
       );
       this.tmpQuat.setFromRotationMatrix(this.tmpMat);
 
-      // Mount 3D cab rigidly to loco frame (with suspension bounce & sway)
       this.cab.root.position.set(eyeX, eyeY, eyeZ);
       this.cab.root.quaternion.copy(this.tmpQuat);
-      this.cab.update(physics, controls, sigState.aws.active, nightOrTunnel);
+      this.cab.update(
+        physics,
+        controls,
+        sigState.aws.active,
+        nightOrTunnel,
+        scenario.weather === 'rain',
+        elapsedSec
+      );
 
       // Apply user head-look yaw/pitch on top of cab orientation
       this.camera.position.set(eyeX, eyeY, eyeZ);
@@ -332,9 +332,16 @@ export class SceneManager {
     // Dedicated cab-view forward headlight SpotLight so tunnels & night rails glow brightly in 1st-person!
     this.updateCabHeadlight(noseSp, controls.headlights, nightOrTunnel);
 
-    // 3. Update dynamic world signals, crossings, and weather
+    // 3. Update dynamic world signals, crossings, animated water, and weather
     if (this.world) {
-      this.world.updateDynamic(physics.s, sigState.aspects, isNight, elapsedSec, dt);
+      this.world.updateDynamic(
+        physics.s,
+        sigState.aspects,
+        isNight,
+        elapsedSec,
+        dt,
+        this.skyWeather.getSunDirection()
+      );
     }
     this.skyWeather.update(this.camera.position, physics.tunnelFactor, dt, elapsedSec);
 
@@ -384,6 +391,7 @@ export class SceneManager {
   dispose(): void {
     window.removeEventListener('resize', this.handleResize);
     this.world?.dispose();
+    this.skyWeather.dispose();
     this.playerTrain.dispose();
     this.aiTrain.dispose();
     this.cab.dispose();

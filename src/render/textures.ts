@@ -466,3 +466,441 @@ export function createConsoleTexture(): THREE.CanvasTexture {
   }
   return configureTexture(new THREE.CanvasTexture(canvas), 2, 2, true);
 }
+
+/**
+ * Neutral organic micro-detail + bump map multiplied with alpine terrain vertex colors
+ * to give grass blades, rocky grain, and snow texture instead of smooth flat shading.
+ */
+export function createAlpineTerrainTexture(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+  const w = 512;
+  const h = 512;
+  const { canvas, ctx } = makeCanvas(w, h);
+  const { canvas: bCanvas, ctx: bCtx } = makeCanvas(w, h);
+  const rand = mulberry32(8831);
+
+  ctx.fillStyle = '#dcdcdc';
+  ctx.fillRect(0, 0, w, h);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, w, h);
+
+  // Soft broad mottled terrain patches
+  for (let i = 0; i < 420; i++) {
+    const x = rand() * w;
+    const y = rand() * h;
+    const r = 10 + rand() * 34;
+    const v = 195 + Math.floor((rand() - 0.5) * 44);
+    ctx.fillStyle = `rgba(${v},${v},${v},0.16)`;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    const bv = 95 + Math.floor(rand() * 75);
+    bCtx.fillStyle = `rgba(${bv},${bv},${bv},0.22)`;
+    bCtx.beginPath();
+    bCtx.arc(x, y, r * 0.85, 0, Math.PI * 2);
+    bCtx.fill();
+  }
+
+  // Fine mineral & vegetation speckles
+  for (let i = 0; i < 9000; i++) {
+    const x = rand() * w;
+    const y = rand() * h;
+    const sz = 1 + rand() * 2.6;
+    const v = 155 + Math.floor(rand() * 95);
+    ctx.fillStyle = `rgba(${v},${v},${v},0.26)`;
+    ctx.fillRect(x, y, sz, sz * (0.7 + rand() * 0.9));
+
+    const bv = 60 + Math.floor(rand() * 165);
+    bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    bCtx.fillRect(x, y, sz, sz);
+  }
+
+  return {
+    map: configureTexture(new THREE.CanvasTexture(canvas), 1, 1, true),
+    bumpMap: configureTexture(new THREE.CanvasTexture(bCanvas), 1, 1, false),
+  };
+}
+
+/**
+ * Authentic Swiss Alpine chalet facade: plastered ground floor, warm larch timber upper floor,
+ * mullioned windows with green shutters, wooden balcony rail, and night interior emissive glow.
+ */
+export function createChaletFacadeTexture(): {
+  map: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const w = 512;
+  const h = 512;
+  const { canvas, ctx } = makeCanvas(w, h);
+  const { canvas: eCanvas, ctx: eCtx } = makeCanvas(w, h);
+  const { canvas: bCanvas, ctx: bCtx } = makeCanvas(w, h);
+  const rand = mulberry32(3197);
+
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, w, h);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, w, h);
+
+  // Upper half: warm weathered Alpine larch wood planks
+  ctx.fillStyle = '#7e5536';
+  ctx.fillRect(0, 0, w, h * 0.56);
+  for (let y = 0; y < h * 0.56; y += 14) {
+    const shade = Math.floor((rand() - 0.5) * 18);
+    ctx.fillStyle = `rgb(${124 + shade},${83 + Math.floor(shade * 0.7)},${52 + Math.floor(shade * 0.5)})`;
+    ctx.fillRect(0, y, w, 12);
+    ctx.fillStyle = 'rgba(25,14,8,0.45)';
+    ctx.fillRect(0, y + 12, w, 2);
+    bCtx.fillStyle = '#383838';
+    bCtx.fillRect(0, y + 12, w, 2);
+    bCtx.fillStyle = '#a8a8a8';
+    bCtx.fillRect(0, y, w, 12);
+  }
+
+  // Lower half: warm ivory Alpine lime plaster
+  ctx.fillStyle = '#e5ded2';
+  ctx.fillRect(0, h * 0.56, w, h * 0.44);
+  for (let i = 0; i < 1600; i++) {
+    const v = 205 + Math.floor(rand() * 35);
+    ctx.fillStyle = `rgba(${v},${v - 5},${v - 14},0.35)`;
+    ctx.fillRect(rand() * w, h * 0.56 + rand() * (h * 0.44), 4, 4);
+  }
+
+  // Timber balcony beam dividing floors
+  ctx.fillStyle = '#4e311d';
+  ctx.fillRect(0, h * 0.52, w, 24);
+  for (let x = 8; x < w; x += 22) {
+    ctx.fillStyle = '#6b4528';
+    ctx.fillRect(x, h * 0.44, 12, 46);
+  }
+
+  // Draw two rows of Alpine windows with shutters & mullions
+  const drawWindow = (wx: number, wy: number, ww: number, wh: number, lit: boolean) => {
+    // Forest-green Alpine shutters on both sides
+    ctx.fillStyle = '#284a36';
+    ctx.fillRect(wx - 22, wy - 2, 20, wh + 4);
+    ctx.fillRect(wx + ww + 2, wy - 2, 20, wh + 4);
+
+    // White frame & dark glass
+    ctx.fillStyle = '#f2ede4';
+    ctx.fillRect(wx - 4, wy - 4, ww + 8, wh + 8);
+    ctx.fillStyle = '#202c3a';
+    ctx.fillRect(wx, wy, ww, wh);
+
+    // Cross mullions
+    ctx.fillStyle = '#eae4d8';
+    ctx.fillRect(wx + ww * 0.5 - 2, wy, 4, wh);
+    ctx.fillRect(wx, wy + wh * 0.48 - 2, ww, 4);
+
+    // Flower box under window
+    ctx.fillStyle = '#5c3921';
+    ctx.fillRect(wx - 6, wy + wh + 2, ww + 12, 11);
+    ctx.fillStyle = '#b8322a';
+    for (let fx = wx; fx < wx + ww; fx += 12) {
+      ctx.fillRect(fx, wy + wh - 2, 6, 6);
+    }
+
+    if (lit) {
+      const g = eCtx.createLinearGradient(wx, wy, wx, wy + wh);
+      g.addColorStop(0, '#ffe2a8');
+      g.addColorStop(1, '#e89d42');
+      eCtx.fillStyle = g;
+      eCtx.fillRect(wx + 2, wy + 2, ww - 4, wh - 4);
+      eCtx.fillStyle = '#000000';
+      eCtx.fillRect(wx + ww * 0.5 - 2, wy, 4, wh);
+      eCtx.fillRect(wx, wy + wh * 0.48 - 2, ww, 4);
+    }
+  };
+
+  // Upper floor windows (3)
+  drawWindow(56, 78, 72, 92, true);
+  drawWindow(220, 78, 72, 92, true);
+  drawWindow(384, 78, 72, 92, false);
+  // Ground floor windows (3)
+  drawWindow(56, 336, 72, 96, true);
+  drawWindow(220, 336, 72, 96, false);
+  drawWindow(384, 336, 72, 96, true);
+
+  return {
+    map: configureTexture(new THREE.CanvasTexture(canvas), 1, 1, true),
+    emissiveMap: configureTexture(new THREE.CanvasTexture(eCanvas), 1, 1, true),
+    bumpMap: configureTexture(new THREE.CanvasTexture(bCanvas), 1, 1, false),
+  };
+}
+
+/**
+ * Alpine pitched slate/terracotta shingle roof texture.
+ */
+export function createRoofTileTexture(snowy: boolean): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(256, 256);
+  const rand = mulberry32(6011);
+
+  ctx.fillStyle = snowy ? '#c9d7e3' : '#5e352c';
+  ctx.fillRect(0, 0, 256, 256);
+
+  for (let y = 0; y < 256; y += 16) {
+    for (let x = 0; x < 256; x += 24) {
+      const off = ((y / 16) % 2) * 12;
+      if (snowy) {
+        const s = 188 + Math.floor(rand() * 52);
+        ctx.fillStyle = `rgb(${s},${s + 6},${s + 14})`;
+      } else {
+        const r = 92 + Math.floor(rand() * 34);
+        const g = 46 + Math.floor(rand() * 18);
+        const b = 38 + Math.floor(rand() * 14);
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+      }
+      ctx.fillRect((x + off) % 256, y + 1, 22, 14);
+    }
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.fillRect(0, y + 15, 256, 2);
+  }
+
+  return configureTexture(new THREE.CanvasTexture(canvas), 2, 2, true);
+}
+
+/**
+ * Detailed European electric locomotive side livery (Re 460 / Vectron inspired):
+ * cooling louver grilles, cab doors, handrails, chassis weathering, and crisp numbering.
+ */
+export function createLocoSideTexture(isAI: boolean): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+  const w = 1024;
+  const h = 256;
+  const { canvas, ctx } = makeCanvas(w, h);
+  const { canvas: bCanvas, ctx: bCtx } = makeCanvas(w, h);
+
+  const primary = isAI ? '#1d4f80' : '#cc291e';
+  const accentDark = isAI ? '#14385c' : '#9c1c14';
+
+  // Main painted steel body
+  const bg = ctx.createLinearGradient(0, 0, 0, h);
+  bg.addColorStop(0, primary);
+  bg.addColorStop(0.75, primary);
+  bg.addColorStop(1, accentDark);
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, w, h);
+
+  // Upper dark charcoal cantrail / ventilation louver band
+  ctx.fillStyle = '#252b33';
+  ctx.fillRect(0, 0, w, 48);
+  for (let x = 150; x < w - 150; x += 14) {
+    ctx.fillStyle = '#15191f';
+    ctx.fillRect(x, 12, 8, 28);
+    bCtx.fillStyle = '#282828';
+    bCtx.fillRect(x, 12, 8, 28);
+  }
+
+  // Corrugated horizontal body ribs (iconic Re 460 Pininfarina styling!)
+  for (let ry = 66; ry <= 146; ry += 16) {
+    ctx.fillStyle = 'rgba(255,255,255,0.09)';
+    ctx.fillRect(140, ry, w - 280, 3);
+    ctx.fillStyle = 'rgba(0,0,0,0.16)';
+    ctx.fillRect(140, ry + 3, w - 280, 3);
+    bCtx.fillStyle = '#b4b4b4';
+    bCtx.fillRect(140, ry, w - 280, 3);
+    bCtx.fillStyle = '#484848';
+    bCtx.fillRect(140, ry + 3, w - 280, 3);
+  }
+
+  // Crisp metallic silver-white racing stripe
+  ctx.fillStyle = '#edf1f5';
+  ctx.fillRect(0, 166, w, 16);
+  ctx.fillStyle = '#f0b83a';
+  ctx.fillRect(0, 182, w, 4);
+
+  // Lower dark slate underframe skirt + subtle brake-dust gradient
+  ctx.fillStyle = '#2a3038';
+  ctx.fillRect(0, 210, w, 46);
+  const dirt = ctx.createLinearGradient(0, 195, 0, 256);
+  dirt.addColorStop(0, 'rgba(20,16,12,0)');
+  dirt.addColorStop(1, 'rgba(20,16,12,0.45)');
+  ctx.fillStyle = dirt;
+  ctx.fillRect(0, 195, w, 61);
+
+  // Cab side windows & access doors at both ends
+  for (const sideX of [24, w - 124]) {
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(sideX, 54, 96, 152);
+    // Side driver window
+    const wg = ctx.createLinearGradient(sideX, 64, sideX, 134);
+    wg.addColorStop(0, '#3a526b');
+    wg.addColorStop(0.5, '#16212e');
+    wg.addColorStop(1, '#263647');
+    ctx.fillStyle = wg;
+    ctx.fillRect(sideX + 12, 64, 72, 64);
+    ctx.strokeStyle = '#7c8794';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(sideX + 12, 64, 72, 64);
+
+    // Chrome handrail
+    ctx.fillStyle = '#d4dce3';
+    ctx.fillRect(sideX + 6, 118, 4, 74);
+  }
+
+  // Swiss railway typography & locomotive fleet number
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 32px "Space Grotesk", sans-serif';
+  ctx.fillText(isAI ? 'ALPENLINE  IC-84' : 'ALPENLINE  IC-81', 340, 126);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.82)';
+  ctx.font = '600 18px "JetBrains Mono", monospace';
+  ctx.fillText(isAI ? 'Re 460 084 · 6400 kW' : 'Re 460 081 · 6400 kW', 342, 154);
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  const bumpMap = new THREE.CanvasTexture(bCanvas);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  return { map, bumpMap };
+}
+
+/**
+ * High-resolution backlit ETCS DMI display texture for the 3D physical cab desk screen.
+ */
+export function createCabDmiScreenTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(512, 192);
+  ctx.fillStyle = '#0b1420';
+  ctx.fillRect(0, 0, 512, 192);
+
+  // Subtle instrument dividers
+  ctx.strokeStyle = '#1f3652';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(6, 6, 500, 180);
+  ctx.beginPath();
+  ctx.moveTo(190, 6);
+  ctx.lineTo(190, 186);
+  ctx.moveTo(355, 6);
+  ctx.lineTo(355, 186);
+  ctx.stroke();
+
+  // Miniature ETCS circular dial
+  ctx.strokeStyle = '#29496b';
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.arc(98, 102, 54, Math.PI * 0.78, Math.PI * 2.22);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#36d684';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.arc(98, 102, 54, Math.PI * 0.78, Math.PI * 1.45);
+  ctx.stroke();
+
+  ctx.fillStyle = '#dce8f5';
+  ctx.font = '700 22px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('ETCS L2', 98, 110);
+
+  // Center planning area bars
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#6c92b8';
+  ctx.font = '600 14px "JetBrains Mono", monospace';
+  ctx.fillText('PROFIL VOIE', 206, 34);
+  ctx.fillStyle = '#2a5a85';
+  ctx.fillRect(206, 52, 130, 14);
+  ctx.fillStyle = '#2ed47a';
+  ctx.fillRect(206, 80, 96, 14);
+  ctx.fillStyle = '#f0b429';
+  ctx.fillRect(206, 108, 64, 14);
+  ctx.fillStyle = '#7ea6cc';
+  ctx.fillText('CG 5.0 · CF 0.0', 206, 158);
+
+  // Right status lamps
+  ctx.fillStyle = '#2ed47a';
+  ctx.fillRect(376, 32, 108, 28);
+  ctx.fillStyle = '#08131d';
+  ctx.font = '700 15px "JetBrains Mono", monospace';
+  ctx.fillText('KVB ACTIF', 386, 52);
+
+  ctx.fillStyle = '#1b314a';
+  ctx.fillRect(376, 74, 108, 28);
+  ctx.fillStyle = '#a3c4e6';
+  ctx.fillText('15 kV 16.7Hz', 382, 93);
+
+  ctx.fillStyle = '#1b314a';
+  ctx.fillRect(376, 116, 108, 28);
+  ctx.fillStyle = '#a3c4e6';
+  ctx.fillText('IC-81 ALPES', 382, 135);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Soft radial additive halo texture for trackside signal optics, headlights, and station lamps.
+ */
+export function createLightGlowSpriteTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(128, 128);
+  const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+  g.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+  g.addColorStop(0.22, 'rgba(255,255,255,0.68)');
+  g.addColorStop(0.55, 'rgba(255,255,255,0.18)');
+  g.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Iconic Swiss railway platform clock (white dial, bold black indices, red circular second hand).
+ */
+export function createSwissClockTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(256, 256);
+  ctx.fillStyle = '#1f252c';
+  ctx.beginPath();
+  ctx.arc(128, 128, 124, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#f5f6f8';
+  ctx.beginPath();
+  ctx.arc(128, 128, 112, 0, Math.PI * 2);
+  ctx.fill();
+
+  for (let i = 0; i < 60; i++) {
+    const a = (i / 60) * Math.PI * 2;
+    const isHour = i % 5 === 0;
+    ctx.save();
+    ctx.translate(128, 128);
+    ctx.rotate(a);
+    ctx.fillStyle = '#111418';
+    ctx.fillRect(isHour ? -4.5 : -1.8, -104, isHour ? 9 : 3.6, isHour ? 26 : 10);
+    ctx.restore();
+  }
+
+  // Hour & minute hands + iconic red lollipop second hand
+  ctx.save();
+  ctx.translate(128, 128);
+  ctx.rotate(-0.8);
+  ctx.fillStyle = '#111418';
+  ctx.fillRect(-6, -68, 12, 82);
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(128, 128);
+  ctx.rotate(1.45);
+  ctx.fillStyle = '#111418';
+  ctx.fillRect(-4.5, -94, 9, 108);
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(128, 128);
+  ctx.rotate(2.4);
+  ctx.fillStyle = '#d93226';
+  ctx.fillRect(-2, -74, 4, 96);
+  ctx.beginPath();
+  ctx.arc(0, -76, 9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+

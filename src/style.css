@@ -371,7 +371,7 @@ body,
   align-items: center;
   gap: 8px;
   padding: 8px 14px;
-  background: var(--surface-glass);
+  background: rgba(11, 17, 24, 0.9);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--border-subtle);

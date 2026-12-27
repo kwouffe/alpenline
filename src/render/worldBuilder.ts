@@ -3,21 +3,28 @@ import type { SignalAspect, WeatherPreset } from '../types.ts';
 import type { RouteData } from '../core/route.ts';
 import { getStationName, t } from '../i18n.ts';
 import {
+  createAlpineTerrainTexture,
+  createChaletFacadeTexture,
+  createLightGlowSpriteTexture,
   createPlatformTexture,
   createRailwayMarkerTexture,
+  createRoofTileTexture,
   createSpeedBoardTexture,
   createStationSignTexture,
+  createSwissClockTexture,
   createTrackBedTexture,
   createTunnelLiningTexture,
   createViaductStoneTexture,
 } from './textures.ts';
+import { createAlpineWaterMaterial } from './skyWeather.ts';
 
 export interface SignalVisual {
   id: string;
   greenMat: THREE.MeshBasicMaterial;
   amberMat: THREE.MeshBasicMaterial;
   redMat: THREE.MeshBasicMaterial;
-  glowLight?: THREE.PointLight;
+  glowSprite: THREE.Sprite;
+  glowMat: THREE.SpriteMaterial;
 }
 
 export interface CrossingVisual {
@@ -25,6 +32,8 @@ export interface CrossingVisual {
   barriers: THREE.Object3D[];
   lampLeftMat: THREE.MeshBasicMaterial;
   lampRightMat: THREE.MeshBasicMaterial;
+  glowLeftMat: THREE.SpriteMaterial;
+  glowRightMat: THREE.SpriteMaterial;
   currentAngle: number;
 }
 
@@ -34,13 +43,14 @@ export interface BuiltWorld {
   crossings: CrossingVisual[];
   nightEmissiveMaterials: THREE.MeshStandardMaterial[];
   platformLights: THREE.PointLight[];
-  waterMeshes: THREE.Mesh[];
+  waterMaterials: THREE.ShaderMaterial[];
   updateDynamic(
     playerS: number,
     aspects: Record<string, SignalAspect>,
     isNight: boolean,
     elapsedSec: number,
-    dt: number
+    dt: number,
+    sunDir?: THREE.Vector3
   ): void;
   dispose(): void;
 }
@@ -78,8 +88,8 @@ function fbm2D(x: number, z: number): number {
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
+  const tVal = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return tVal * tVal * (3 - 2 * tVal);
 }
 
 /** Build a proper right-handed basis Matrix4 aligned with TrackSample (nose -> -Z, up -> +Y, right -> +X) */
@@ -157,7 +167,6 @@ function buildExtrudedRibbon(
         const b = a + 1;
         const c = (i + 1) * cols + j;
         const d = c + 1;
-        // Front face pointing upward/outward when profile goes left -> right
         indices.push(a, b, c, b, d, c);
       }
     }
@@ -171,6 +180,154 @@ function buildExtrudedRibbon(
   return geo;
 }
 
+/**
+ * Create a realistic jagged Alpine mountain massif using ridged multifractal displacement
+ * (replaces low-poly 6-sided cones with dramatic sharp alpine ridges, couloirs, and snow ledges).
+ */
+function createSculptedAlpinePeakGeometry(isSnow: boolean, seed: number): THREE.BufferGeometry {
+  const radialSegs = 22;
+  const heightSegs = 12;
+  const geo = new THREE.ConeGeometry(1.0, 1.0, radialSegs, heightSegs, true);
+  const pos = geo.getAttribute('position');
+  const uv = geo.getAttribute('uv');
+
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    const y = pos.getY(i); // -0.5 .. +0.5
+    let z = pos.getZ(i);
+
+    const hNorm = y + 0.5; // 0 (base) -> 1 (summit)
+    const ang = Math.atan2(z, x);
+
+    // 3-4 sharp radiating alpine arêtes (ridges) + secondary crags
+    const ridgeA = Math.abs(Math.cos(ang * 2.0 + seed));
+    const ridgeB = Math.abs(Math.sin(ang * 3.0 - seed * 1.7));
+    const crag = fbm2D(Math.cos(ang) * 2.2 + seed, hNorm * 3.8 + Math.sin(ang) * 2.2);
+    const radialWarp = 0.72 + ridgeA * 0.34 + ridgeB * 0.18 + (crag - 0.5) * 0.36;
+
+    // Slight asymmetric summit lean so peaks feel natural & geological
+    const leanX = Math.sin(seed * 3.1) * 0.16 * hNorm;
+    const leanZ = Math.cos(seed * 2.3) * 0.16 * hNorm;
+
+    // Taper smoothly near summit while keeping rugged shoulders
+    const shoulderCurve = Math.pow(1 - hNorm, 0.84) / Math.max(0.001, 1 - hNorm);
+    const scaleR = hNorm > 0.96 ? 1.0 : radialWarp * Math.min(1.35, shoulderCurve);
+
+    x = x * scaleR + leanX;
+    z = z * scaleR + leanZ;
+    const yWarp = y + (crag - 0.45) * 0.08 * (1 - hNorm) * hNorm * 4;
+    pos.setXYZ(i, x, yWarp, z);
+    uv.setXY(i, (ang / (Math.PI * 2) + 0.5) * 3, hNorm * 3);
+  }
+
+  geo.computeVertexNormals();
+  const norm = geo.getAttribute('normal');
+  const colors = new Float32Array(pos.count * 3);
+
+  const cBaseForest = new THREE.Color(isSnow ? '#5c6b78' : '#3d4f43');
+  const cGraniteDark = new THREE.Color('#3b414a');
+  const cGraniteLight = new THREE.Color('#69717c');
+  const cSnow = new THREE.Color('#eef5fc');
+  const tmp = new THREE.Color();
+
+  for (let i = 0; i < pos.count; i++) {
+    const hNorm = pos.getY(i) + 0.5;
+    const ny = Math.max(0, norm.getY(i));
+    const nNoise = fbm2D(pos.getX(i) * 4.5 + seed, pos.getZ(i) * 4.5 - seed);
+
+    tmp.copy(cBaseForest).lerp(nNoise > 0.5 ? cGraniteLight : cGraniteDark, smoothstep(0.08, 0.42, hNorm));
+
+    // Snow clings to flatter ledges & couloirs and covers upper ridges, while sheer vertical rock faces stay dark granite!
+    const snowAltitude = isSnow ? 0.12 : 0.36 + nNoise * 0.16;
+    const slopeHold = smoothstep(0.28, 0.68, ny);
+    const snowAmt = smoothstep(snowAltitude, snowAltitude + 0.24, hNorm) * (0.35 + 0.65 * slopeHold);
+    tmp.lerp(cSnow, Math.min(1, isSnow ? Math.max(0.35, snowAmt) : snowAmt));
+
+    colors[i * 3] = tmp.r;
+    colors[i * 3 + 1] = tmp.g;
+    colors[i * 3 + 2] = tmp.b;
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geo;
+}
+
+/**
+ * Create a single merged 4-tier organic Alpine spruce foliage geometry with vertex-colored
+ * depth (darker deep-forest lower boughs, brighter/snow-frosted crown) — 4x fewer GPU draws
+ * and 3.5x fewer triangles than 4 separate InstancedMeshes while keeping full 4-tier silhouette!
+ */
+function createMergedSpruceFoliageGeo(isSnow: boolean): THREE.BufferGeometry {
+  const tiers = [
+    { r: 2.5, h: 4.1, yOff: 3.7, col: new THREE.Color(isSnow ? '#354f4b' : '#1b3826') },
+    { r: 2.0, h: 3.8, yOff: 5.9, col: new THREE.Color(isSnow ? '#44615d' : '#244a32') },
+    { r: 1.45, h: 3.4, yOff: 7.9, col: new THREE.Color(isSnow ? '#7d98a3' : '#2b573b') },
+    { r: 0.9, h: 2.8, yOff: 9.7, col: new THREE.Color(isSnow ? '#dde9f5' : '#356647') },
+  ];
+  const radial = 7;
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  let vertOffset = 0;
+
+  for (let ti = 0; ti < tiers.length; ti++) {
+    const tier = tiers[ti];
+    const rotOff = ti * 0.55;
+    // Tip vertex
+    positions.push(0, tier.yOff + tier.h * 0.5, 0);
+    const tipCol = tier.col.clone().multiplyScalar(1.12);
+    colors.push(tipCol.r, tipCol.g, tipCol.b);
+    const tipIdx = vertOffset++;
+
+    // Base ring vertices (scalloped organic drooping branches)
+    const ringStart = vertOffset;
+    for (let j = 0; j < radial; j++) {
+      const ang = (j / radial) * Math.PI * 2 + rotOff;
+      const scallop = 0.86 + 0.24 * ((j + ti) % 2);
+      const droop = (hash2(j, ti * 3.1) - 0.5) * 0.26;
+      positions.push(
+        Math.cos(ang) * tier.r * scallop,
+        tier.yOff - tier.h * 0.5 + droop,
+        Math.sin(ang) * tier.r * scallop
+      );
+      const baseCol = tier.col.clone().multiplyScalar(0.86);
+      colors.push(baseCol.r, baseCol.g, baseCol.b);
+      vertOffset++;
+    }
+
+    for (let j = 0; j < radial; j++) {
+      const next = (j + 1) % radial;
+      // Front-facing outward cone faces (CCW from outside)
+      indices.push(tipIdx, ringStart + next, ringStart + j);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Create a pitched Swiss chalet gable roof geometry (true overhanging double-slope roof!).
+ */
+function createGableRoofGeo(width: number, height: number, depth: number): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-width * 0.5, 0);
+  shape.lineTo(0, height);
+  shape.lineTo(width * 0.5, 0);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: false,
+  });
+  geo.translate(0, 0, -depth * 0.5);
+  return geo;
+}
+
 export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): BuiltWorld {
   const root = new THREE.Group();
   const isSnow = weather === 'snow';
@@ -180,40 +337,53 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   const crossings: CrossingVisual[] = [];
   const nightEmissiveMaterials: THREE.MeshStandardMaterial[] = [];
   const platformLights: THREE.PointLight[] = [];
-  const waterMeshes: THREE.Mesh[] = [];
+  const waterMaterials: THREE.ShaderMaterial[] = [];
   const disposables: Array<{ dispose(): void }> = [];
 
   const trackTex = createTrackBedTexture(isSnow);
   const stoneTex = createViaductStoneTexture();
   const tunnelTex = createTunnelLiningTexture();
   const platformTex = createPlatformTexture();
+  const terrainDetail = createAlpineTerrainTexture();
+  const chaletTex = createChaletFacadeTexture();
+  const chaletRoofTex = createRoofTileTexture(isSnow);
+  const glowTex = createLightGlowSpriteTexture();
+  const clockTex = createSwissClockTexture();
+
   disposables.push(
     trackTex.map,
     trackTex.bumpMap,
     stoneTex.map,
     stoneTex.bumpMap,
     tunnelTex,
-    platformTex
+    platformTex,
+    terrainDetail.map,
+    terrainDetail.bumpMap,
+    chaletTex.map,
+    chaletTex.emissiveMap,
+    chaletTex.bumpMap,
+    chaletRoofTex,
+    glowTex,
+    clockTex
   );
 
   // =========================================================================
-  // 1. DUAL-TRACK BALLAST BED & 4 GLEAMING STEEL RAILS
+  // 1. DUAL-TRACK BALLAST BED & 4 GLEAMING PBR STEEL RAILS
   // =========================================================================
   const ballastMat = new THREE.MeshStandardMaterial({
     map: trackTex.map,
     bumpMap: trackTex.bumpMap,
-    bumpScale: 0.08,
-    roughness: isWet ? 0.52 : 0.92,
-    metalness: 0.04,
+    bumpScale: 0.11,
+    roughness: isWet ? 0.44 : 0.9,
+    metalness: 0.05,
   });
   disposables.push(ballastMat);
 
-  // Build ballast + sleeper trackbed for both main (0) and adjacent (-4.2m) tracks
   const trackProfile = [
-    { lat: -2.05, up: -0.35, u: 0.0 },
+    { lat: -2.08, up: -0.36, u: 0.0 },
     { lat: -1.55, up: 0.0, u: 0.06 },
     { lat: 1.55, up: 0.0, u: 0.94 },
-    { lat: 2.05, up: -0.35, u: 1.0 },
+    { lat: 2.08, up: -0.36, u: 1.0 },
   ];
   for (const offset of [0, route.adjacentTrackOffset]) {
     const bedGeo = buildExtrudedRibbon(route, 0, route.spline.totalLength, 6, trackProfile, 1 / 2.4, offset, true);
@@ -223,10 +393,11 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     disposables.push(bedGeo);
   }
 
-  // Center gravel infill between the two tracks
   const gravelMat = new THREE.MeshStandardMaterial({
     color: isSnow ? '#9ea8b2' : '#56534e',
-    roughness: isWet ? 0.55 : 0.95,
+    bumpMap: terrainDetail.bumpMap,
+    bumpScale: 0.18,
+    roughness: isWet ? 0.5 : 0.95,
   });
   const centerProfile = [
     { lat: -2.7, up: -0.18, u: 0 },
@@ -238,11 +409,11 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   root.add(centerMesh);
   disposables.push(centerGeo, gravelMat);
 
-  // 4 Shiny Steel Rails (standard gauge 1.435m -> ±0.7175m)
+  // 4 Gleaming Steel Rails catching our PMREM sky IBL reflections!
   const railMat = new THREE.MeshStandardMaterial({
-    color: '#c2cad1',
-    metalness: 0.86,
-    roughness: isWet ? 0.14 : 0.26,
+    color: '#cfd7df',
+    metalness: 0.92,
+    roughness: isWet ? 0.11 : 0.22,
   });
   disposables.push(railMat);
 
@@ -267,72 +438,93 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
         trackOff + railSide,
         true
       );
-      const rMesh = new THREE.Mesh(rGeo, railMat);
-      root.add(rMesh);
+      root.add(new THREE.Mesh(rGeo, railMat));
       disposables.push(rGeo);
     }
   }
 
   // =========================================================================
-  // 2. OVERHEAD ELECTRIFICATION (CATENARY MASTS, CANTILEVERS & WIRES)
+  // 2. OVERHEAD ELECTRIFICATION (PORTAL MASTS, INSULATORS & CATENARY WIRES)
   // =========================================================================
   const mastMat = new THREE.MeshStandardMaterial({
-    color: '#636d77',
-    metalness: 0.55,
-    roughness: 0.5,
+    color: '#67727d',
+    metalness: 0.65,
+    roughness: 0.42,
   });
-  const wireMat = new THREE.MeshBasicMaterial({ color: '#1b2025' });
-  disposables.push(mastMat, wireMat);
+  const insulatorMat = new THREE.MeshStandardMaterial({
+    color: '#5c3124',
+    roughness: 0.3,
+    metalness: 0.15,
+  });
+  const wireMat = new THREE.MeshBasicMaterial({ color: '#1a2026' });
+  disposables.push(mastMat, insulatorMat, wireMat);
 
   const mastPositions: THREE.Matrix4[] = [];
   const mastCrossbarPositions: THREE.Matrix4[] = [];
+  const insulatorPositions: THREE.Matrix4[] = [];
 
-  for (let s = 30; s < route.spline.totalLength - 40; s += 52) {
+  for (let s = 30; s < route.spline.totalLength - 40; s += 50) {
     const { kind } = route.getStructureAt(s);
     if (kind === 'tunnel' || kind === 'snowshed' || kind === 'truss_bridge') continue;
     const sp = route.spline.sampleAt(s);
     const rx = Math.cos(sp.heading);
     const rz = Math.sin(sp.heading);
 
-    // Right mast (+2.95m) and Left mast (-7.15m) forming overhead portal frames
     for (const sideLat of [2.95, route.adjacentTrackOffset - 2.95]) {
-      const mx = sp.x + rx * sideLat;
-      const my = sp.y + 3.4;
-      const mz = sp.z + rz * sideLat;
       mastPositions.push(
-        sampleToMatrix4(mx, my, mz, rx, 0, rz, 0, 1, 0, sp.tx, 0, sp.tz, new THREE.Matrix4())
+        sampleToMatrix4(
+          sp.x + rx * sideLat,
+          sp.y + 3.4,
+          sp.z + rz * sideLat,
+          rx, 0, rz, 0, 1, 0, sp.tx, 0, sp.tz,
+          new THREE.Matrix4()
+        )
       );
     }
 
-    // Overhead portal beam spanning between the two masts at y + 6.45m
     const midLat = route.adjacentTrackOffset * 0.5;
     mastCrossbarPositions.push(
       sampleToMatrix4(
         sp.x + rx * midLat,
-        sp.y + 6.45,
+        sp.y + 6.42,
         sp.z + rz * midLat,
-        rx, 0, rz,
-        0, 1, 0,
-        sp.tx, 0, sp.tz,
+        rx, 0, rz, 0, 1, 0, sp.tx, 0, sp.tz,
         new THREE.Matrix4()
       )
     );
+
+    // Ceramic high-voltage suspension insulators above both tracks
+    for (const trackLat of [0, route.adjacentTrackOffset]) {
+      insulatorPositions.push(
+        sampleToMatrix4(
+          sp.x + rx * trackLat,
+          sp.y + 6.08,
+          sp.z + rz * trackLat,
+          rx, 0, rz, 0, 1, 0, sp.tx, 0, sp.tz,
+          new THREE.Matrix4()
+        )
+      );
+    }
   }
 
   const mastGeo = new THREE.BoxGeometry(0.22, 7.2, 0.22);
   const mastInst = new THREE.InstancedMesh(mastGeo, mastMat, mastPositions.length);
   mastPositions.forEach((m, i) => mastInst.setMatrixAt(i, m));
   mastInst.instanceMatrix.needsUpdate = true;
-  root.add(mastInst);
 
   const barGeo = new THREE.BoxGeometry(10.5, 0.16, 0.16);
   const barInst = new THREE.InstancedMesh(barGeo, mastMat, mastCrossbarPositions.length);
   mastCrossbarPositions.forEach((m, i) => barInst.setMatrixAt(i, m));
   barInst.instanceMatrix.needsUpdate = true;
-  root.add(barInst);
-  disposables.push(mastGeo, barGeo);
 
-  // Continuous overhead contact wire (+5.35m) & messenger wire (+6.2m) above both tracks
+  const insGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.62, 6);
+  const insInst = new THREE.InstancedMesh(insGeo, insulatorMat, insulatorPositions.length);
+  insulatorPositions.forEach((m, i) => insInst.setMatrixAt(i, m));
+  insInst.instanceMatrix.needsUpdate = true;
+
+  root.add(mastInst, barInst, insInst);
+  disposables.push(mastGeo, barGeo, insGeo);
+
   const wireProfile = [
     { lat: -0.025, up: 5.35, u: 0 },
     { lat: 0.025, up: 5.35, u: 1 },
@@ -349,28 +541,27 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   }
 
   // =========================================================================
-  // 3. SCULPTED TRACK-CORRIDOR ALPINE TERRAIN (WITH PORTAL CUTOUTS & GORGES)
+  // 3. PBR-TEXTURED SCULPTED ALPINE TERRAIN (WITH REAL SLOPE ROCK BLENDING)
   // =========================================================================
   const lateralProfile = [
-    -330, -230, -155, -96, -54, -28, -14, -7.2, 2.9, 11, 24, 50, 92, 155, 235, 330,
+    -340, -235, -155, -96, -54, -28, -14, -7.2, 2.9, 11, 24, 50, 92, 155, 235, 340,
   ];
-  const terrainStep = 20;
+  const terrainStep = 18;
   const sMin = -120;
   const sMax = route.spline.totalLength + 200;
   const rows = Math.ceil((sMax - sMin) / terrainStep) + 1;
   const cols = lateralProfile.length;
 
   const tPos = new Float32Array(rows * cols * 3);
+  const tUv = new Float32Array(rows * cols * 2);
   const tCol = new Float32Array(rows * cols * 3);
   const tIndices: number[] = [];
 
-  // Helper to evaluate sculpted alpine terrain height at any (s, lateral)
   const evalTerrainHeight = (s: number, lat: number, wx: number, wz: number, trackY: number): number => {
     const { kind, span } = route.getStructureAt(s);
     const absLatFromTrack = lat < -2.1 ? Math.abs(lat + 4.2) : Math.abs(lat);
     const inCorridor = lat >= -7.3 && lat <= 3.0;
 
-    // 1. Inside bridges / viaducts: carve deep river/gorge valley beneath the track!
     let bridgePlunge = 0;
     for (const st of route.structures) {
       if (st.kind === 'truss_bridge' || st.kind === 'viaduct') {
@@ -385,7 +576,6 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
       }
     }
 
-    // 2. Summit Tunnel: build towering granite Alpine massif over the bore!
     let tunnelMountain = 0;
     for (const st of route.structures) {
       if (st.kind === 'tunnel') {
@@ -394,12 +584,11 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
           const tIn = smoothstep(st.sStart - margin, st.sStart + 45, s);
           const tOut = 1 - smoothstep(st.sEnd - 45, st.sEnd + margin, s);
           const env = tIn * tOut;
-          tunnelMountain = Math.max(tunnelMountain, env * (st.reliefHeight + 18 * fbm2D(wx * 0.008, wz * 0.008)));
+          tunnelMountain = Math.max(tunnelMountain, env * (st.reliefHeight + 22 * fbm2D(wx * 0.008, wz * 0.008)));
         }
       }
     }
 
-    // 3. Station shelf flattening (keep surrounding town/platform area gentle & realistic)
     let stationFlatten = 0;
     for (const st of route.stations) {
       if (s >= st.sStart - 80 && s <= st.sEnd + 80) {
@@ -410,7 +599,6 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
       }
     }
 
-    // 4. Lake basin flattening around Seeblick Terminus (s > 10300, right & ahead)
     let lakeDip = 0;
     if (s > 10200) {
       const sEnv = smoothstep(10200, 10820, s);
@@ -418,56 +606,41 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
       lakeDip = Math.min(1, lakeSide) * sEnv * 14;
     }
 
-    // Base roadbed height if on track corridor
     if (inCorridor && bridgePlunge < 0.2 && tunnelMountain < 2.0) {
       return trackY - 0.36;
     }
 
-    // Natural multi-octave Alpine relief outside trackbed
     const nLarge = fbm2D(wx * 0.0024 + 3.1, wz * 0.0024 - 1.7);
-    const nMed = fbm2D(wx * 0.0075 - 5.2, wz * 0.0075 + 2.4);
-    const ridge = Math.pow(Math.abs(nLarge * 2 - 1), 1.35);
+    const nMed = fbm2D(wx * 0.0082 - 5.2, wz * 0.0082 + 2.4);
+    const ridge = Math.pow(Math.abs(nLarge * 2 - 1), 1.3);
 
-    // Mountainous asymmetry: higher rugged cliffs on uphill/right side during mountain ascent (s 2800..6600)
     const mountainZone = smoothstep(2100, 3400, s) * (1 - smoothstep(8200, 9800, s));
     const sideSlope =
       lat > 0
-        ? Math.pow(Math.max(0, lat - 4) / 220, 1.38) * (72 + 125 * mountainZone)
-        : Math.pow(Math.max(0, -lat - 7) / 230, 1.35) * (58 + 70 * mountainZone) -
-          mountainZone * smoothstep(12, 95, -lat) * 34; // Open valley drop on left during cliffside climb!
+        ? Math.pow(Math.max(0, lat - 4) / 220, 1.38) * (74 + 128 * mountainZone)
+        : Math.pow(Math.max(0, -lat - 7) / 230, 1.35) * (58 + 72 * mountainZone) -
+          mountainZone * smoothstep(12, 95, -lat) * 34;
 
-    // Snowshed uphill cliff directly on right
     let snowshedCliff = 0;
     if (kind === 'snowshed' && span && lat > 2.5) {
       snowshedCliff = smoothstep(2.5, 22, lat) * 36;
     }
 
-    const noiseRelief = (nLarge * 48 + nMed * 16 + ridge * 46) * smoothstep(5, 85, absLatFromTrack);
+    const noiseRelief = (nLarge * 52 + nMed * 18 + ridge * 48) * smoothstep(5, 85, absLatFromTrack);
     const rawRel = sideSlope + noiseRelief + snowshedCliff - 8 * smoothstep(10, 65, absLatFromTrack);
 
     const blendedRel = rawRel * (1 - stationFlatten * 0.88);
     let finalY = trackY - 0.36 + blendedRel * smoothstep(3.5, 16, absLatFromTrack);
 
-    // Apply bridge gorge plunge and tunnel mountain cover
     finalY -= bridgePlunge;
     finalY += tunnelMountain;
     finalY -= lakeDip;
 
-    // Keep trackbed clear outside tunnel/bridges
     if (inCorridor && bridgePlunge < 0.2 && tunnelMountain < 2.0) {
       finalY = trackY - 0.36;
     }
-
     return finalY;
   };
-
-  const cGrassLow = new THREE.Color(isSnow ? '#cfdbe6' : '#4a6b3d');
-  const cGrassHigh = new THREE.Color(isSnow ? '#dfe9f2' : '#657a44');
-  const cRock = new THREE.Color(isSnow ? '#6b7582' : '#6a6d70');
-  const cRockDark = new THREE.Color('#4a4e54');
-  const cSnow = new THREE.Color('#eef4fa');
-  const cShore = new THREE.Color('#7f7c72');
-  const tmpColor = new THREE.Color();
 
   for (let r = 0; r < rows; r++) {
     const s = sMin + r * terrainStep;
@@ -484,51 +657,21 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
       tPos[idx * 3] = wx;
       tPos[idx * 3 + 1] = wy;
       tPos[idx * 3 + 2] = wz;
-
-      // Biome vertex coloring based on elevation ASL, noise, and steepness proxy
-      const elevASL = wy + route.spline.baseElevationASL;
-      const nVar = noise2D(wx * 0.025, wz * 0.025);
-
-      tmpColor.copy(cGrassLow).lerp(cGrassHigh, nVar);
-
-      // Rocky cliffs on steep transitions or high granite cuts
-      const cliffiness = Math.min(1, Math.abs(wy - sp.y) / 38) * smoothstep(14, 70, Math.abs(lat));
-      if (elevASL > 490 || cliffiness > 0.45) {
-        const rockMix = Math.min(1, smoothstep(485, 565, elevASL) * 0.65 + cliffiness * 0.65);
-        tmpColor.lerp(nVar > 0.5 ? cRock : cRockDark, rockMix);
-      }
-
-      // Gravel shore right beside tracks or water
-      if (Math.abs(lat) < 10) {
-        tmpColor.lerp(cShore, 0.55);
-      }
-
-      // Alpine glacier snowline (lower in Winter Descent)
-      const snowLine = isSnow ? 415 : 548 + nVar * 28;
-      if (elevASL > snowLine) {
-        const snowMix = smoothstep(snowLine, snowLine + 38, elevASL);
-        tmpColor.lerp(cSnow, isSnow ? 0.92 : snowMix * 0.88);
-      }
-
-      tCol[idx * 3] = tmpColor.r;
-      tCol[idx * 3 + 1] = tmpColor.g;
-      tCol[idx * 3 + 2] = tmpColor.b;
+      tUv[idx * 2] = wx * 0.032;
+      tUv[idx * 2 + 1] = wz * 0.032;
     }
   }
 
-  // Emit terrain triangles, punching clean holes right across Tunnel Entry & Exit Portals!
   const tunnelSpan = route.structures.find((st) => st.kind === 'tunnel');
   for (let r = 0; r < rows - 1; r++) {
     const sMid = sMin + (r + 0.5) * terrainStep;
     for (let c = 0; c < cols - 1; c++) {
       const latMid = (lateralProfile[c] + lateralProfile[c + 1]) * 0.5;
-      // Punch unobstructed tunnel mouth opening at entry and exit portals
       if (tunnelSpan && latMid > -11 && latMid < 7) {
         const nearEntry = Math.abs(sMid - tunnelSpan.sStart) < 32;
         const nearExit = Math.abs(sMid - tunnelSpan.sEnd) < 32;
         if (nearEntry || nearExit) continue;
       }
-
       const a = r * cols + c;
       const b = a + 1;
       const d = (r + 1) * cols + c;
@@ -539,15 +682,68 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
 
   const terrainGeo = new THREE.BufferGeometry();
   terrainGeo.setAttribute('position', new THREE.BufferAttribute(tPos, 3));
-  terrainGeo.setAttribute('color', new THREE.BufferAttribute(tCol, 3));
+  terrainGeo.setAttribute('uv', new THREE.BufferAttribute(tUv, 2));
   terrainGeo.setIndex(tIndices);
+  // Compute real terrain normals BEFORE biome coloring so steep cliffs automatically turn into granite rock!
   terrainGeo.computeVertexNormals();
+
+  const normAttr = terrainGeo.getAttribute('normal');
+  const cGrassRich = new THREE.Color(isSnow ? '#d4e0eb' : '#415e34');
+  const cGrassWarm = new THREE.Color(isSnow ? '#e4edf5' : '#6b7a42');
+  const cSoil = new THREE.Color(isSnow ? '#9ea8b3' : '#5e5648');
+  const cGranite = new THREE.Color(isSnow ? '#636e7a' : '#65696e');
+  const cGraniteDark = new THREE.Color('#45494f');
+  const cSnow = new THREE.Color('#eef5fc');
+  const tmpColor = new THREE.Color();
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      const wx = tPos[idx * 3];
+      const wy = tPos[idx * 3 + 1];
+      const wz = tPos[idx * 3 + 2];
+      const ny = Math.max(0, normAttr.getY(idx));
+      const lat = lateralProfile[c];
+      const elevASL = wy + route.spline.baseElevationASL;
+      const nVar = fbm2D(wx * 0.018, wz * 0.018);
+
+      // Rich organic meadow palette
+      tmpColor.copy(cGrassRich).lerp(cGrassWarm, nVar);
+
+      // Gravel/earth shoulder near rails
+      if (Math.abs(lat) < 11) {
+        tmpColor.lerp(cSoil, 0.58);
+      }
+
+      // Real slope-driven granite cliff faces (steeper than ~30° exposes rock!)
+      const steepness = 1 - smoothstep(0.58, 0.88, ny);
+      const rockMix = Math.min(1, steepness * 0.92 + smoothstep(495, 575, elevASL) * 0.5);
+      if (rockMix > 0.02) {
+        tmpColor.lerp(nVar > 0.48 ? cGranite : cGraniteDark, rockMix);
+      }
+
+      // Snowline clings to softer slopes at altitude (and covers winter scenario!)
+      const snowLine = isSnow ? 412 : 542 + nVar * 26;
+      if (elevASL > snowLine) {
+        const slopeSnow = 0.25 + 0.75 * smoothstep(0.45, 0.85, ny);
+        const snowMix = smoothstep(snowLine, snowLine + 34, elevASL) * slopeSnow;
+        tmpColor.lerp(cSnow, isSnow ? Math.max(0.45, snowMix * 0.95) : snowMix * 0.92);
+      }
+
+      tCol[idx * 3] = tmpColor.r;
+      tCol[idx * 3 + 1] = tmpColor.g;
+      tCol[idx * 3 + 2] = tmpColor.b;
+    }
+  }
+  terrainGeo.setAttribute('color', new THREE.BufferAttribute(tCol, 3));
 
   const terrainMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: isWet ? 0.72 : 0.94,
+    map: terrainDetail.map,
+    bumpMap: terrainDetail.bumpMap,
+    bumpScale: 0.42,
+    roughness: isWet ? 0.68 : 0.93,
     metalness: 0.02,
-    flatShading: false,
   });
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.receiveShadow = true;
@@ -555,103 +751,92 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   disposables.push(terrainGeo, terrainMat);
 
   // =========================================================================
-  // 4. DISTANT SNOW-CAPPED ALPINE MOUNTAIN PEAKS RING
+  // 4. SCULPTED MULTIFRACTAL ALPINE MOUNTAIN MASSIFS (3 UNIQUE ARCHETYPES)
   // =========================================================================
-  const peakGeo = new THREE.ConeGeometry(1, 1, 6);
-  // Paint snowcap on upper half of peak cone via vertex colors
-  const pPosAttr = peakGeo.getAttribute('position');
-  const pColors = new Float32Array(pPosAttr.count * 3);
-  for (let i = 0; i < pPosAttr.count; i++) {
-    const py = pPosAttr.getY(i);
-    const snow = smoothstep(0.05, 0.34, py);
-    const col = new THREE.Color(isSnow ? '#6c7c8e' : '#4f5d6b').lerp(
-      new THREE.Color('#eef5fc'),
-      isSnow ? Math.max(0.45, snow) : snow * 0.92
-    );
-    pColors[i * 3] = col.r;
-    pColors[i * 3 + 1] = col.g;
-    pColors[i * 3 + 2] = col.b;
-  }
-  peakGeo.setAttribute('color', new THREE.BufferAttribute(pColors, 3));
-
   const peakMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.9,
-    flatShading: true,
+    map: terrainDetail.map,
+    bumpMap: terrainDetail.bumpMap,
+    bumpScale: 0.55,
+    roughness: 0.88,
+    metalness: 0.03,
   });
+  disposables.push(peakMat);
 
-  const peakMatrices: THREE.Matrix4[] = [];
+  const peakGeos = [
+    createSculptedAlpinePeakGeometry(isSnow, 1.3),
+    createSculptedAlpinePeakGeometry(isSnow, 4.7),
+    createSculptedAlpinePeakGeometry(isSnow, 8.2),
+  ];
+  disposables.push(...peakGeos);
+
+  const peakBuckets: THREE.Matrix4[][] = [[], [], []];
   const dummy = new THREE.Object3D();
-  for (let i = 0; i < 46; i++) {
-    const s = (i / 45) * (route.spline.totalLength + 900) - 300;
+
+  for (let i = 0; i < 54; i++) {
+    const s = (i / 53) * (route.spline.totalLength + 1100) - 350;
     const sp = route.spline.sampleAt(Math.max(0, Math.min(route.spline.totalLength, s)));
     const rx = Math.cos(sp.heading);
     const rz = Math.sin(sp.heading);
     const side = i % 2 === 0 ? -1 : 1;
-    const dist = 420 + hash2(i, 7.1) * 440;
-    const height = 260 + hash2(i, 3.3) * 320;
-    const radius = 190 + hash2(i, 9.4) * 210;
+    const dist = 420 + hash2(i, 7.1) * 480;
+    const height = 270 + hash2(i, 3.3) * 340;
+    const radius = 210 + hash2(i, 9.4) * 230;
 
-    dummy.position.set(sp.x + rx * side * dist, sp.y + height * 0.36 - 45, sp.z + rz * side * dist);
+    dummy.position.set(sp.x + rx * side * dist, sp.y + height * 0.34 - 50, sp.z + rz * side * dist);
     dummy.rotation.set(0, hash2(i, 1.9) * Math.PI * 2, 0);
-    dummy.scale.set(radius, height, radius * (0.75 + hash2(i, 5.2) * 0.5));
+    dummy.scale.set(radius, height, radius * (0.72 + hash2(i, 5.2) * 0.55));
     dummy.updateMatrix();
-    peakMatrices.push(dummy.matrix.clone());
+    peakBuckets[i % 3].push(dummy.matrix.clone());
   }
-  // Towering Alpine backdrop peaks directly across Seeblick Lake
+
+  // Grand Alpine skyline across Seeblick Lake
   const endSp = route.spline.sampleAt(route.spline.totalLength);
-  for (let k = -2; k <= 2; k++) {
+  for (let k = -3; k <= 3; k++) {
     const rx = Math.cos(endSp.heading);
     const rz = Math.sin(endSp.heading);
     dummy.position.set(
-      endSp.x + endSp.tx * (820 + Math.abs(k) * 140) + rx * k * 340,
-      endSp.y + 155,
-      endSp.z + endSp.tz * (820 + Math.abs(k) * 140) + rz * k * 340
+      endSp.x + endSp.tx * (840 + Math.abs(k) * 130) + rx * k * 290,
+      endSp.y + 165,
+      endSp.z + endSp.tz * (840 + Math.abs(k) * 130) + rz * k * 290
     );
-    dummy.rotation.set(0, k * 0.9, 0);
-    dummy.scale.set(270, 420 - Math.abs(k) * 35, 240);
+    dummy.rotation.set(0, k * 1.15, 0);
+    dummy.scale.set(290, 440 - Math.abs(k) * 30, 260);
     dummy.updateMatrix();
-    peakMatrices.push(dummy.matrix.clone());
+    peakBuckets[Math.abs(k) % 3].push(dummy.matrix.clone());
   }
 
-  const peakInst = new THREE.InstancedMesh(peakGeo, peakMat, peakMatrices.length);
-  peakMatrices.forEach((m, i) => peakInst.setMatrixAt(i, m));
-  peakInst.instanceMatrix.needsUpdate = true;
-  root.add(peakInst);
-  disposables.push(peakGeo, peakMat);
+  for (let b = 0; b < 3; b++) {
+    const inst = new THREE.InstancedMesh(peakGeos[b], peakMat, peakBuckets[b].length);
+    peakBuckets[b].forEach((m, i) => inst.setMatrixAt(i, m));
+    inst.instanceMatrix.needsUpdate = true;
+    root.add(inst);
+  }
 
   // =========================================================================
-  // 5. WATER: GLACIAL RIVER & SEEBLICK ALPINE LAKE
+  // 5. ANIMATED GLSL GLACIAL RIVER & ALPINE LAKE
   // =========================================================================
-  const waterMat = new THREE.MeshStandardMaterial({
-    color: weather === 'night' ? '#132a3d' : '#1d6f82',
-    roughness: 0.14,
-    metalness: 0.58,
-    transparent: true,
-    opacity: 0.92,
-  });
+  const waterMat = createAlpineWaterMaterial(weather);
+  waterMaterials.push(waterMat);
   disposables.push(waterMat);
 
-  // Glacial river beneath River Bridge (s ~ 1340) & Gorge Viaduct #1 (s ~ 2800)
   for (const riverSpec of [
     { s: 1340, drop: 18, w: 680, l: 175 },
     { s: 2800, drop: 38, w: 540, l: 120 },
     { s: 8490, drop: 35, w: 480, l: 110 },
   ]) {
     const sp = route.spline.sampleAt(riverSpec.s);
-    const wGeo = new THREE.PlaneGeometry(riverSpec.w, riverSpec.l);
+    const wGeo = new THREE.PlaneGeometry(riverSpec.w, riverSpec.l, 1, 1);
     const wMesh = new THREE.Mesh(wGeo, waterMat);
     wMesh.rotation.x = -Math.PI / 2;
     wMesh.rotation.z = -sp.heading;
     wMesh.position.set(sp.x, sp.y - riverSpec.drop, sp.z);
     root.add(wMesh);
-    waterMeshes.push(wMesh);
     disposables.push(wGeo);
   }
 
-  // Vast Seeblick Alpine Lake right beside & ahead of Seeblick Terminus!
   const lakeSp = route.spline.sampleAt(10980);
-  const lakeGeo = new THREE.PlaneGeometry(1400, 1600);
+  const lakeGeo = new THREE.PlaneGeometry(1500, 1700, 1, 1);
   const lakeMesh = new THREE.Mesh(lakeGeo, waterMat);
   lakeMesh.rotation.x = -Math.PI / 2;
   lakeMesh.position.set(
@@ -660,26 +845,27 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     lakeSp.z + lakeSp.tz * 520 + Math.sin(lakeSp.heading) * 320
   );
   root.add(lakeMesh);
-  waterMeshes.push(lakeMesh);
   disposables.push(lakeGeo);
 
   // =========================================================================
-  // 6. SIGNATURE ENGINEERING STRUCTURES (BRIDGE, VIADUCTS, SNOWSHED, TUNNEL)
+  // 6. SIGNATURE ENGINEERING STRUCTURES (BRIDGE, ARCHED VIADUCTS, SNOWSHED, TUNNEL)
   // =========================================================================
   const stoneMat = new THREE.MeshStandardMaterial({
     map: stoneTex.map,
     bumpMap: stoneTex.bumpMap,
-    bumpScale: 0.12,
-    roughness: 0.88,
+    bumpScale: 0.16,
+    roughness: 0.86,
   });
   const steelMat = new THREE.MeshStandardMaterial({
     color: '#3c4c5c',
-    metalness: 0.65,
-    roughness: 0.42,
+    metalness: 0.72,
+    roughness: 0.36,
   });
   const concreteMat = new THREE.MeshStandardMaterial({
     color: '#8e9399',
-    roughness: 0.88,
+    bumpMap: terrainDetail.bumpMap,
+    bumpScale: 0.1,
+    roughness: 0.86,
   });
   const tunnelMat = new THREE.MeshStandardMaterial({
     map: tunnelTex,
@@ -696,31 +882,23 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     } else if (span.kind === 'snowshed') {
       buildSnowShed(route, span.sStart, span.sEnd, concreteMat, root, disposables);
     } else if (span.kind === 'tunnel') {
-      buildSummitTunnel(
-        route,
-        span.sStart,
-        span.sEnd,
-        tunnelMat,
-        stoneMat,
-        root,
-        disposables
-      );
+      buildSummitTunnel(route, span.sStart, span.sEnd, tunnelMat, stoneMat, glowTex, root, disposables);
     }
   }
 
   // =========================================================================
-  // 7. FIVE UNIQUE STATIONS + PASSENGERS + BUFFER STOP
+  // 7. FIVE UNIQUE STATIONS + SWISS CLOCKS + PASSENGERS + BUFFER STOP
   // =========================================================================
   const platformMat = new THREE.MeshStandardMaterial({
     map: platformTex,
-    roughness: isWet ? 0.5 : 0.85,
+    roughness: isWet ? 0.42 : 0.82,
   });
   const glassCanopyMat = new THREE.MeshStandardMaterial({
-    color: '#8cb3cc',
-    roughness: 0.2,
-    metalness: 0.2,
+    color: '#9ec4de',
+    roughness: 0.12,
+    metalness: 0.35,
     transparent: true,
-    opacity: 0.46,
+    opacity: 0.44,
   });
   const lampGlowMat = new THREE.MeshStandardMaterial({
     color: '#ffe8b8',
@@ -728,8 +906,15 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     emissiveIntensity: 0.4,
     roughness: 0.3,
   });
-  nightEmissiveMaterials.push(lampGlowMat);
-  disposables.push(platformMat, glassCanopyMat, lampGlowMat);
+  const clockMat = new THREE.MeshStandardMaterial({
+    map: clockTex,
+    emissiveMap: clockTex,
+    emissive: new THREE.Color('#ffffff'),
+    emissiveIntensity: 0.32,
+    roughness: 0.25,
+  });
+  nightEmissiveMaterials.push(lampGlowMat, clockMat);
+  disposables.push(platformMat, glassCanopyMat, lampGlowMat, clockMat);
 
   const stopBoardTex = createRailwayMarkerTexture('H');
   const stopBoardMat = new THREE.MeshStandardMaterial({ map: stopBoardTex, roughness: 0.4 });
@@ -741,7 +926,6 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   const coatPalette = ['#2d4a6e', '#9c362e', '#385c45', '#c98834', '#4b4657', '#2f5e6e'];
 
   for (const st of route.stations) {
-    // Platform deck ribbon following the spline cleanly on the +1 right side
     const platProfile = [
       { lat: 1.65, up: -0.4, u: 0.0 },
       { lat: 1.65, up: 0.88, u: 0.05 },
@@ -755,7 +939,6 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     root.add(platMesh);
     disposables.push(platGeo);
 
-    // Opposite island/far platform for double-track realism
     const farProfile = [
       { lat: -7.6, up: -0.4, u: 1.0 },
       { lat: -7.6, up: 0.88, u: 1.0 },
@@ -766,11 +949,9 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     root.add(new THREE.Mesh(farGeo, platformMat));
     disposables.push(farGeo);
 
-    // Station Canopy / Architecture
     const canopySpanStart = st.sStart + 22;
     const canopySpanEnd = st.sEnd - 22;
     if (st.style === 'terminus_canopy' || st.style === 'lake_terminal') {
-      // Grand arched steel & glass European terminal hall spanning BOTH tracks!
       const archProfile = [
         { lat: -8.6, up: 0.8, u: 0 },
         { lat: -8.2, up: 6.8, u: 0.15 },
@@ -781,13 +962,9 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
         { lat: 8.0, up: 0.8, u: 1.0 },
       ];
       const roofGeo = buildExtrudedRibbon(route, canopySpanStart, canopySpanEnd, 10, archProfile, 0.05, 0, false);
-      const roofMesh = new THREE.Mesh(roofGeo, glassCanopyMat);
-      root.add(roofMesh);
+      root.add(new THREE.Mesh(roofGeo, glassCanopyMat));
       disposables.push(roofGeo);
 
-      // Steel arch ribs every 24m
-      const ribGeo = new THREE.BoxGeometry(0.45, 0.45, 0.45);
-      disposables.push(ribGeo);
       for (let s = canopySpanStart; s <= canopySpanEnd; s += 26) {
         const sp = route.spline.sampleAt(s);
         const rx = Math.cos(sp.heading);
@@ -801,23 +978,19 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
         }
       }
     } else if (st.style === 'alpine_chalet') {
-      // Timber Alpine Chalet Station Building on the platform
       const sp = route.spline.sampleAt(st.sCenter);
-      const chaletGroup = createChaletStation(sp, lampGlowMat, disposables);
-      root.add(chaletGroup);
+      root.add(createChaletStation(sp, lampGlowMat, disposables));
     } else {
-      // Modern European cantilevered platform canopy (riverside / cliffside)
       const roofProfile = [
         { lat: 2.2, up: 4.3, u: 0 },
         { lat: 7.2, up: 4.6, u: 1 },
       ];
       const roofGeo = buildExtrudedRibbon(route, canopySpanStart, canopySpanEnd, 10, roofProfile, 0.1, 0, false);
-      const roofMesh = new THREE.Mesh(roofGeo, steelMat);
-      root.add(roofMesh);
+      root.add(new THREE.Mesh(roofGeo, steelMat));
       disposables.push(roofGeo);
     }
 
-    // Station Nameplates (facing approaching trains & platform)
+    // Station Nameplates (localized)
     const signTex = createStationSignTexture(getStationName(st), st.elevationASL, t().elevationUnit3D);
     const signMat = new THREE.MeshStandardMaterial({
       map: signTex,
@@ -840,7 +1013,23 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
       disposables.push(signBoard.geometry);
     }
 
-    // Platform Lamp Posts + subtle warm point light at station center
+    // Iconic Swiss Platform Clock suspended above platform center!
+    const clkSp = route.spline.sampleAt(st.sCenter + 14);
+    const crx = Math.cos(clkSp.heading);
+    const crz = Math.sin(clkSp.heading);
+    const clkDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.58, 0.16, 20), steelMat);
+    clkDrum.rotation.order = 'YXZ';
+    clkDrum.rotation.y = -clkSp.heading;
+    clkDrum.rotation.x = Math.PI / 2;
+    clkDrum.position.set(clkSp.x + crx * 3.8, clkSp.y + 4.05, clkSp.z + crz * 3.8);
+    const clkFace = new THREE.Mesh(new THREE.CircleGeometry(0.54, 20), clockMat);
+    clkFace.position.set(clkSp.x + crx * 3.8, clkSp.y + 4.05, clkSp.z + crz * 3.8);
+    clkFace.rotation.y = -clkSp.heading;
+    clkFace.translateZ(0.09);
+    root.add(clkDrum, clkFace);
+    disposables.push(clkDrum.geometry, clkFace.geometry);
+
+    // Platform Lamp Posts + soft warm glow halo at night
     for (let sLamp = st.sStart + 18; sLamp <= st.sEnd - 18; sLamp += 36) {
       const sp = route.spline.sampleAt(sLamp);
       const rx = Math.cos(sp.heading);
@@ -852,10 +1041,27 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
       head.rotation.y = -sp.heading;
       root.add(pole, head);
       disposables.push(pole.geometry, head.geometry);
+
+      if (weather === 'night') {
+        const spGlow = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: glowTex,
+            color: '#ffd18a',
+            transparent: true,
+            opacity: 0.65,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        );
+        spGlow.position.set(sp.x + rx * 4.0, sp.y + 5.0, sp.z + rz * 4.0);
+        spGlow.scale.set(4.5, 4.5, 1);
+        root.add(spGlow);
+        disposables.push(spGlow.material);
+      }
     }
 
     const stCenterSp = route.spline.sampleAt(st.sCenter);
-    const pLight = new THREE.PointLight('#ffcf86', weather === 'night' ? 18 : 2, 75, 1.5);
+    const pLight = new THREE.PointLight('#ffcf86', weather === 'night' ? 22 : 2, 80, 1.45);
     pLight.position.set(
       stCenterSp.x + Math.cos(stCenterSp.heading) * 4.0,
       stCenterSp.y + 5.8,
@@ -864,7 +1070,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     root.add(pLight);
     platformLights.push(pLight);
 
-    // Blue "H" Ideal Stop Board right at st.sStop
+    // Blue "H" Ideal Stop Board
     const stopSp = route.spline.sampleAt(st.sStop);
     const srx = Math.cos(stopSp.heading);
     const srz = Math.sin(stopSp.heading);
@@ -876,7 +1082,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     root.add(hPost, hSign);
     disposables.push(hPost.geometry, hSign.geometry);
 
-    // Waiting Passengers along platform
+    // Waiting Passengers
     for (let p = 0; p < 16; p++) {
       const ps = st.sStart + 25 + hash2(p, st.sCenter) * (st.sEnd - st.sStart - 50);
       const pLat = 3.2 + hash2(st.sCenter, p) * 2.6;
@@ -900,7 +1106,6 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     }
   }
 
-  // Instanced Passengers
   if (passengerBodyMatrices.length > 0) {
     const bodyGeo = new THREE.CylinderGeometry(0.18, 0.22, 1.32, 7);
     const bodyMat = new THREE.MeshStandardMaterial({ roughness: 0.8 });
@@ -921,7 +1126,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     disposables.push(bodyGeo, bodyMat, headGeo, headMat);
   }
 
-  // Hydraulic Buffer Stop at Seeblick Terminus (s = 11126m)
+  // Hydraulic Buffer Stop at Terminus
   {
     const bSp = route.spline.sampleAt(route.bufferStopS);
     const bufGroup = new THREE.Group();
@@ -935,17 +1140,29 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     legR.position.x = 0.75;
     const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 0.14), redGlow);
     lamp.position.set(0, 1.75, 0.22);
-    bufGroup.add(beam, legL, legR, lamp);
+    const bufHalo = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: glowTex,
+        color: '#ff3838',
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    bufHalo.position.set(0, 1.75, 0.3);
+    bufHalo.scale.set(2.4, 2.4, 1);
+    bufGroup.add(beam, legL, legR, lamp, bufHalo);
     bufGroup.position.set(bSp.x, bSp.y, bSp.z);
     bufGroup.rotation.y = -bSp.heading;
     root.add(bufGroup);
-    disposables.push(beamMat, redGlow, beam.geometry, legL.geometry, lamp.geometry);
+    disposables.push(beamMat, redGlow, beam.geometry, legL.geometry, lamp.geometry, bufHalo.material);
   }
 
   // =========================================================================
-  // 8. TRACKSIDE SIGNALS, SPEED BOARDS, WHISTLE BOARDS & LEVEL CROSSINGS
+  // 8. TRACKSIDE SIGNALS (WITH LONG-RANGE GLOW HALOS), BOARDS & CROSSINGS
   // =========================================================================
-  const signalHoodMat = new THREE.MeshStandardMaterial({ color: '#181c21', roughness: 0.6 });
+  const signalHoodMat = new THREE.MeshStandardMaterial({ color: '#181c21', roughness: 0.55, metalness: 0.3 });
   disposables.push(signalHoodMat);
 
   for (const sig of route.signals) {
@@ -960,15 +1177,13 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
 
     const pole = new THREE.Mesh(new THREE.BoxGeometry(0.18, 5.1, 0.18), steelMat);
     pole.position.y = 2.55;
-    // White-red-white railway signal mast plate
     const plate = new THREE.Mesh(
       new THREE.BoxGeometry(0.24, 1.4, 0.22),
       new THREE.MeshStandardMaterial({ color: '#d93829', roughness: 0.5 })
     );
     plate.position.set(0, 2.3, 0.04);
 
-    // Signal head housing facing oncoming train (+Z in local space since train travels toward -Z)
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.65, 0.36), signalHoodMat);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.72, 0.38), signalHoodMat);
     head.position.set(0, 4.75, 0.08);
 
     const greenMat = new THREE.MeshBasicMaterial({ color: '#163020' });
@@ -977,26 +1192,37 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     const lensGeo = new THREE.CircleGeometry(0.16, 12);
 
     const gLens = new THREE.Mesh(lensGeo, greenMat);
-    gLens.position.set(0, 5.22, 0.27);
+    gLens.position.set(0, 5.22, 0.28);
     const aLens = new THREE.Mesh(lensGeo, amberMat);
-    aLens.position.set(0, 4.75, 0.27);
+    aLens.position.set(0, 4.75, 0.28);
     const rLens = new THREE.Mesh(lensGeo, redMat);
-    rLens.position.set(0, 4.28, 0.27);
+    rLens.position.set(0, 4.28, 0.28);
 
-    sigGroup.add(pole, plate, head, gLens, aLens, rLens);
+    // High-visibility luminous optical halo sprite visible from 400+ meters down the track!
+    const glowMat = new THREE.SpriteMaterial({
+      map: glowTex,
+      color: '#3cff7e',
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const glowSprite = new THREE.Sprite(glowMat);
+    glowSprite.position.set(0, 5.22, 0.36);
+    glowSprite.scale.set(2.2, 2.2, 1);
+
+    sigGroup.add(pole, plate, head, gLens, aLens, rLens, glowSprite);
     root.add(sigGroup);
-    disposables.push(pole.geometry, plate.geometry, head.geometry, lensGeo, greenMat, amberMat, redMat);
+    disposables.push(pole.geometry, plate.geometry, head.geometry, lensGeo, greenMat, amberMat, redMat, glowMat);
 
-    signals.set(sig.id, { id: sig.id, greenMat, amberMat, redMat });
+    signals.set(sig.id, { id: sig.id, greenMat, amberMat, redMat, glowSprite, glowMat });
   }
 
-  // Speed Limit Boards + Yellow Advance Warning Triangles
   for (let i = 0; i < route.speedZones.length; i++) {
     const z = route.speedZones[i];
     if (z.sStart > 100) {
       placeTrackBoard(route, z.sStart, createSpeedBoardTexture(z.limitKmh, false), 2.35, 2.5, steelMat, root, disposables);
     }
-    // Place advance yellow warning triangle 280m prior whenever speed drops
     if (i > 0 && z.limitKmh < route.speedZones[i - 1].limitKmh) {
       placeTrackBoard(route, Math.max(80, z.sStart - 280), createSpeedBoardTexture(z.limitKmh, true), 2.35, 2.4, steelMat, root, disposables);
     }
@@ -1009,7 +1235,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     placeTrackBoard(route, wb.s, whistleTex, 2.25, 2.2, steelMat, root, disposables);
   }
 
-  // Animated Level Crossings
+  // Animated Level Crossings with luminous flashing red halos
   const roadMat = new THREE.MeshStandardMaterial({ color: '#2b2f35', roughness: 0.85 });
   const barrierRedMat = new THREE.MeshStandardMaterial({ color: '#d93226', roughness: 0.4 });
   const barrierWhiteMat = new THREE.MeshStandardMaterial({ color: '#f2f4f7', roughness: 0.4 });
@@ -1021,7 +1247,6 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     lcGroup.position.set(sp.x, sp.y + 0.04, sp.z);
     lcGroup.rotation.y = -sp.heading + lc.roadAngleRad;
 
-    // Asphalt country road crossing the double track
     const road = new THREE.Mesh(new THREE.BoxGeometry(58, 0.14, 6.4), roadMat);
     road.position.set(-2.0, -0.02, 0);
     lcGroup.add(road);
@@ -1029,7 +1254,16 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
 
     const lampLeftMat = new THREE.MeshBasicMaterial({ color: '#401010' });
     const lampRightMat = new THREE.MeshBasicMaterial({ color: '#401010' });
-    disposables.push(lampLeftMat, lampRightMat);
+    const glowLeftMat = new THREE.SpriteMaterial({
+      map: glowTex,
+      color: '#ff2e2e',
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const glowRightMat = glowLeftMat.clone();
+    disposables.push(lampLeftMat, lampRightMat, glowLeftMat, glowRightMat);
 
     const barriers: THREE.Object3D[] = [];
     for (const side of [-1, 1]) {
@@ -1038,14 +1272,20 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
       post.position.set(bx, 1.4, side * 3.8);
       lcGroup.add(post);
 
-      // Flashing warning lights
       const l1 = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), lampLeftMat);
       l1.position.set(bx, 2.6, side * 3.8 + 0.25);
       const l2 = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), lampRightMat);
       l2.position.set(bx + 0.45, 2.6, side * 3.8 + 0.25);
-      lcGroup.add(l1, l2);
 
-      // Pivoting striped boom barrier
+      const gl1 = new THREE.Sprite(glowLeftMat);
+      gl1.position.set(bx, 2.6, side * 3.8 + 0.35);
+      gl1.scale.set(2.2, 2.2, 1);
+      const gl2 = new THREE.Sprite(glowRightMat);
+      gl2.position.set(bx + 0.45, 2.6, side * 3.8 + 0.35);
+      gl2.scale.set(2.2, 2.2, 1);
+
+      lcGroup.add(l1, l2, gl1, gl2);
+
       const pivot = new THREE.Group();
       pivot.position.set(bx, 1.15, side * 3.8);
       for (let seg = 0; seg < 6; seg++) {
@@ -1057,7 +1297,6 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
         pivot.add(piece);
         disposables.push(piece.geometry);
       }
-      // Starts open (raised up ~80 degrees)
       pivot.rotation.x = side * -1.35;
       lcGroup.add(pivot);
       barriers.push(pivot);
@@ -1070,45 +1309,39 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
       barriers,
       lampLeftMat,
       lampRightMat,
+      glowLeftMat,
+      glowRightMat,
       currentAngle: 1.35,
     });
   }
 
   // =========================================================================
-  // 9. INSTANCED ALPINE FORESTS (~2,100 TREES) & SWISS CHALET VILLAGES
+  // 9. ORGANIC 4-TIER ALPINE SPRUCE FORESTS (MERGED INSTANCED), BOULDERS & CHALETS
   // =========================================================================
-  const trunkMat = new THREE.MeshStandardMaterial({ color: '#4d3726', roughness: 0.95 });
-  const pineMat = new THREE.MeshStandardMaterial({
-    color: isSnow ? '#3e5954' : '#244732',
-    roughness: 0.88,
-    flatShading: true,
+  const trunkMat = new THREE.MeshStandardMaterial({ color: '#473120', roughness: 0.95 });
+  const spruceMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.86,
   });
-  const pineTopMat = new THREE.MeshStandardMaterial({
-    color: isSnow ? '#d7e6f2' : '#2d573d',
-    roughness: 0.85,
-    flatShading: true,
-  });
-  const trunkGeo = new THREE.CylinderGeometry(0.22, 0.35, 3.2, 5);
-  const coneLowGeo = new THREE.ConeGeometry(2.3, 6.2, 6);
-  const coneHighGeo = new THREE.ConeGeometry(1.65, 5.2, 6);
-  disposables.push(trunkMat, pineMat, pineTopMat, trunkGeo, coneLowGeo, coneHighGeo);
 
-  const treeBases: THREE.Matrix4[] = [];
-  const treeLows: THREE.Matrix4[] = [];
-  const treeHighs: THREE.Matrix4[] = [];
-  const treeColorVariation: THREE.Color[] = [];
+  const trunkGeo = new THREE.CylinderGeometry(0.2, 0.35, 3.4, 5);
+  const spruceGeo = createMergedSpruceFoliageGeo(isSnow);
+  disposables.push(trunkMat, spruceMat, trunkGeo, spruceGeo);
 
-  for (let i = 0; i < 2200; i++) {
+  const treeTrunks: THREE.Matrix4[] = [];
+  const treeCanopies: THREE.Matrix4[] = [];
+  const treeShade: THREE.Color[] = [];
+
+  for (let i = 0; i < 1650; i++) {
     const s = hash2(i * 1.3, 4.7) * (route.spline.totalLength - 80) + 40;
     const sp = route.spline.sampleAt(s);
     const { kind } = route.getStructureAt(s);
-    if (kind === 'tunnel' && hash2(i, 9.9) > 0.35) continue; // Keep density lighter above tunnel cliffs
+    if (kind === 'tunnel' && hash2(i, 9.9) > 0.35) continue;
 
     const side = hash2(i, 2.3) > 0.5 ? 1 : -1;
-    const minDist = side > 0 ? 14 : 18;
+    const minDist = side > 0 ? 13 : 17;
     const lat = side * (minDist + Math.pow(hash2(i, 8.1), 1.45) * 185);
 
-    // Keep stations and Seeblick Lake water clear of trees
     let nearStation = false;
     for (const st of route.stations) {
       if (s > st.sStart - 25 && s < st.sEnd + 25 && Math.abs(lat) < 28) {
@@ -1117,7 +1350,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
       }
     }
     if (nearStation) continue;
-    if (s > 10350 && lat > 14) continue; // Lake basin
+    if (s > 10350 && lat > 14) continue;
 
     const rx = Math.cos(sp.heading);
     const rz = Math.sin(sp.heading);
@@ -1125,63 +1358,107 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     const wz = sp.z + rz * lat;
     const wy = evalTerrainHeight(s, lat, wx, wz, sp.y);
     const elevASL = wy + route.spline.baseElevationASL;
-    if (elevASL > 625) continue; // Above alpine timberline
+    if (elevASL > 625) continue;
 
-    const scale = 0.72 + hash2(i, 5.5) * 0.92;
+    const scale = 0.74 + hash2(i, 5.5) * 0.92;
     const rotY = hash2(i, 6.2) * Math.PI * 2;
 
-    dummy.position.set(wx, wy + 1.4 * scale, wz);
     dummy.rotation.set(0, rotY, 0);
     dummy.scale.set(scale, scale, scale);
-    dummy.updateMatrix();
-    treeBases.push(dummy.matrix.clone());
 
-    dummy.position.set(wx, wy + 5.2 * scale, wz);
+    dummy.position.set(wx, wy + 1.5 * scale, wz);
     dummy.updateMatrix();
-    treeLows.push(dummy.matrix.clone());
+    treeTrunks.push(dummy.matrix.clone());
 
-    dummy.position.set(wx, wy + 8.6 * scale, wz);
+    dummy.position.set(wx, wy, wz);
     dummy.updateMatrix();
-    treeHighs.push(dummy.matrix.clone());
+    treeCanopies.push(dummy.matrix.clone());
 
-    const shade = 0.8 + hash2(i, 11.3) * 0.4;
-    treeColorVariation.push(new THREE.Color(shade, shade, shade));
+    const shade = 0.8 + hash2(i, 11.3) * 0.38;
+    treeShade.push(new THREE.Color(shade, shade, shade));
   }
 
-  const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeBases.length);
-  const lowInst = new THREE.InstancedMesh(coneLowGeo, pineMat, treeLows.length);
-  const highInst = new THREE.InstancedMesh(coneHighGeo, pineTopMat, treeHighs.length);
-  for (let i = 0; i < treeBases.length; i++) {
-    trunkInst.setMatrixAt(i, treeBases[i]);
-    lowInst.setMatrixAt(i, treeLows[i]);
-    lowInst.setColorAt(i, treeColorVariation[i]);
-    highInst.setMatrixAt(i, treeHighs[i]);
+  const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeTrunks.length);
+  const spruceInst = new THREE.InstancedMesh(spruceGeo, spruceMat, treeCanopies.length);
+  for (let i = 0; i < treeTrunks.length; i++) {
+    trunkInst.setMatrixAt(i, treeTrunks[i]);
+    spruceInst.setMatrixAt(i, treeCanopies[i]);
+    spruceInst.setColorAt(i, treeShade[i]);
   }
   trunkInst.instanceMatrix.needsUpdate = true;
-  lowInst.instanceMatrix.needsUpdate = true;
-  if (lowInst.instanceColor) lowInst.instanceColor.needsUpdate = true;
-  highInst.instanceMatrix.needsUpdate = true;
-  root.add(trunkInst, lowInst, highInst);
+  spruceInst.instanceMatrix.needsUpdate = true;
+  if (spruceInst.instanceColor) spruceInst.instanceColor.needsUpdate = true;
+  root.add(trunkInst, spruceInst);
 
-  // Alpine Village Chalets with deep hillside stone foundations (zero floating corners on slopes!)
-  const chaletWallMat = new THREE.MeshStandardMaterial({ color: '#dfd6c8', roughness: 0.85 });
-  const chaletBaseMat = new THREE.MeshStandardMaterial({ color: '#5c6066', roughness: 0.92 });
+  // Instanced Granite Alpine Boulders along rock cuts & valley banks
+  const boulderGeo = new THREE.DodecahedronGeometry(1.0, 1);
+  const bPos = boulderGeo.getAttribute('position');
+  for (let i = 0; i < bPos.count; i++) {
+    const n = 0.8 + hash2(i, 2.9) * 0.36;
+    bPos.setXYZ(i, bPos.getX(i) * n, bPos.getY(i) * n * 0.72, bPos.getZ(i) * n);
+  }
+  boulderGeo.computeVertexNormals();
+  const boulderMat = new THREE.MeshStandardMaterial({
+    color: isSnow ? '#8b96a3' : '#6c7075',
+    bumpMap: terrainDetail.bumpMap,
+    bumpScale: 0.3,
+    roughness: 0.9,
+  });
+  disposables.push(boulderGeo, boulderMat);
+
+  const boulderMats: THREE.Matrix4[] = [];
+  for (let i = 0; i < 360; i++) {
+    const s = hash2(i * 2.1, 13.4) * (route.spline.totalLength - 200) + 100;
+    const sp = route.spline.sampleAt(s);
+    const side = i % 2 === 0 ? 1 : -1;
+    const lat = side * (9.5 + hash2(i, 4.1) * 48);
+    if (s > 10350 && lat > 12) continue;
+    const rx = Math.cos(sp.heading);
+    const rz = Math.sin(sp.heading);
+    const wx = sp.x + rx * lat;
+    const wz = sp.z + rz * lat;
+    const wy = evalTerrainHeight(s, lat, wx, wz, sp.y);
+    const sx = 1.0 + hash2(i, 8.8) * 2.8;
+    const sy = 0.7 + hash2(i, 6.4) * 1.9;
+    const sz = 1.0 + hash2(i, 3.2) * 2.4;
+    dummy.position.set(wx, wy + sy * 0.28, wz);
+    dummy.rotation.set(hash2(i, 1.2), hash2(i, 2.3) * 6, hash2(i, 3.4));
+    dummy.scale.set(sx, sy, sz);
+    dummy.updateMatrix();
+    boulderMats.push(dummy.matrix.clone());
+  }
+  const boulderInst = new THREE.InstancedMesh(boulderGeo, boulderMat, boulderMats.length);
+  boulderMats.forEach((m, i) => boulderInst.setMatrixAt(i, m));
+  boulderInst.instanceMatrix.needsUpdate = true;
+  root.add(boulderInst);
+
+  // Authentic Textured Swiss Alpine Chalets with Overhanging Gable Roofs & Stone Foundations
+  const chaletWallMat = new THREE.MeshStandardMaterial({
+    map: chaletTex.map,
+    bumpMap: chaletTex.bumpMap,
+    bumpScale: 0.14,
+    emissiveMap: chaletTex.emissiveMap,
+    emissive: new THREE.Color('#ffbe63'),
+    emissiveIntensity: weather === 'night' ? 1.8 : 0.14,
+    roughness: 0.84,
+  });
+  const chaletBaseMat = new THREE.MeshStandardMaterial({
+    map: stoneTex.map,
+    bumpMap: stoneTex.bumpMap,
+    bumpScale: 0.15,
+    color: '#8f9399',
+    roughness: 0.92,
+  });
   const chaletRoofMat = new THREE.MeshStandardMaterial({
-    color: isSnow ? '#d4dee8' : '#7a3b2e',
+    map: chaletRoofTex,
     roughness: 0.78,
   });
-  const chaletWinMat = new THREE.MeshStandardMaterial({
-    color: '#2e3844',
-    emissive: new THREE.Color('#ffbe63'),
-    emissiveIntensity: weather === 'night' ? 1.8 : 0.12,
-    roughness: 0.3,
-  });
-  nightEmissiveMaterials.push(chaletWinMat);
-  const wallGeo = new THREE.BoxGeometry(7.2, 4.6, 6.2);
-  const baseGeo = new THREE.BoxGeometry(7.4, 7.5, 6.4);
-  const roofGeo = new THREE.ConeGeometry(5.8, 3.2, 4);
-  const winBandGeo = new THREE.BoxGeometry(7.32, 1.0, 4.4);
-  disposables.push(chaletWallMat, chaletBaseMat, chaletRoofMat, chaletWinMat, wallGeo, baseGeo, roofGeo, winBandGeo);
+  nightEmissiveMaterials.push(chaletWallMat);
+
+  const wallGeo = new THREE.BoxGeometry(7.2, 5.2, 6.6);
+  const baseGeo = new THREE.BoxGeometry(7.35, 7.8, 6.75);
+  const roofGeo = createGableRoofGeo(9.2, 2.8, 8.2);
+  disposables.push(chaletWallMat, chaletBaseMat, chaletRoofMat, wallGeo, baseGeo, roofGeo);
 
   const villageZones = [
     { sCenter: 320, span: 480, count: 20 },
@@ -1192,7 +1469,6 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   const chaletWallMats: THREE.Matrix4[] = [];
   const chaletBaseMats: THREE.Matrix4[] = [];
   const chaletRoofMats: THREE.Matrix4[] = [];
-  const chaletWinMats: THREE.Matrix4[] = [];
 
   for (const vz of villageZones) {
     for (let i = 0; i < vz.count; i++) {
@@ -1206,26 +1482,20 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
       const wx = sp.x + rx * lat;
       const wz = sp.z + rz * lat;
       const wy = evalTerrainHeight(s, lat, wx, wz, sp.y);
-      const sc = 0.78 + hash2(i, 7.7) * 0.45;
-      const ry = -sp.heading + (hash2(i, 3.1) - 0.5) * 0.55;
+      const sc = 0.78 + hash2(i, 7.7) * 0.44;
+      const ry = -sp.heading + (hash2(i, 3.1) - 0.5) * 0.5;
 
-      // Stone foundation plinth extends deep into the slope
-      dummy.position.set(wx, wy - 3.3 * sc, wz);
+      dummy.position.set(wx, wy - 3.6 * sc, wz);
       dummy.rotation.set(0, ry, 0);
       dummy.scale.set(sc, sc, sc);
       dummy.updateMatrix();
       chaletBaseMats.push(dummy.matrix.clone());
 
-      dummy.position.set(wx, wy + 2.3 * sc, wz);
+      dummy.position.set(wx, wy + 2.55 * sc, wz);
       dummy.updateMatrix();
       chaletWallMats.push(dummy.matrix.clone());
 
-      dummy.position.set(wx, wy + 2.8 * sc, wz);
-      dummy.updateMatrix();
-      chaletWinMats.push(dummy.matrix.clone());
-
-      dummy.position.set(wx, wy + 6.1 * sc, wz);
-      dummy.rotation.set(0, ry + Math.PI / 4, 0);
+      dummy.position.set(wx, wy + 5.1 * sc, wz);
       dummy.updateMatrix();
       chaletRoofMats.push(dummy.matrix.clone());
     }
@@ -1234,38 +1504,42 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   const baseInst = new THREE.InstancedMesh(baseGeo, chaletBaseMat, chaletBaseMats.length);
   const wallInst = new THREE.InstancedMesh(wallGeo, chaletWallMat, chaletWallMats.length);
   const roofInst = new THREE.InstancedMesh(roofGeo, chaletRoofMat, chaletRoofMats.length);
-  const winInst = new THREE.InstancedMesh(winBandGeo, chaletWinMat, chaletWinMats.length);
   for (let i = 0; i < chaletWallMats.length; i++) {
     baseInst.setMatrixAt(i, chaletBaseMats[i]);
     wallInst.setMatrixAt(i, chaletWallMats[i]);
     roofInst.setMatrixAt(i, chaletRoofMats[i]);
-    winInst.setMatrixAt(i, chaletWinMats[i]);
   }
   baseInst.instanceMatrix.needsUpdate = true;
   wallInst.instanceMatrix.needsUpdate = true;
   roofInst.instanceMatrix.needsUpdate = true;
-  winInst.instanceMatrix.needsUpdate = true;
-  root.add(baseInst, wallInst, roofInst, winInst);
+  root.add(baseInst, wallInst, roofInst);
 
   // =========================================================================
-  // DYNAMIC UPDATE LOOP (SIGNALS, CROSSINGS, NIGHT GLOW)
+  // DYNAMIC UPDATE LOOP (SIGNALS + HALOS, CROSSINGS, ANIMATED WATER, NIGHT GLOW)
   // =========================================================================
   const updateDynamic = (
     playerS: number,
     aspects: Record<string, SignalAspect>,
     isNight: boolean,
     elapsedSec: number,
-    dt: number
+    dt: number,
+    sunDir?: THREE.Vector3
   ): void => {
-    // 1. Live signal lens aspects
+    // 1. Live signal lens aspects + glowing optical halo position & color
+    const haloScale = isNight ? 3.2 : 2.1;
     for (const [id, vis] of signals.entries()) {
       const asp = aspects[id] ?? 'green';
       vis.greenMat.color.set(asp === 'green' ? '#3cff7e' : '#12291c');
       vis.amberMat.color.set(asp === 'amber' ? '#ffbe2e' : '#2e220e');
       vis.redMat.color.set(asp === 'red' ? '#ff3333' : '#2e1010');
+
+      vis.glowMat.color.set(asp === 'red' ? '#ff3333' : asp === 'amber' ? '#ffbe2e' : '#3cff7e');
+      vis.glowMat.opacity = isNight ? 0.95 : 0.72;
+      vis.glowSprite.position.y = asp === 'green' ? 5.22 : asp === 'amber' ? 4.75 : 4.28;
+      vis.glowSprite.scale.set(haloScale, haloScale, 1);
     }
 
-    // 2. Animated level crossing gates & alternating flashing red lights
+    // 2. Animated level crossing gates & alternating glowing red lights
     for (const lc of crossings) {
       const dist = lc.s - playerS;
       const closing = dist < 680 && dist > -140;
@@ -1281,9 +1555,13 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
         const blink = Math.floor(elapsedSec * 2.4) % 2 === 0;
         lc.lampLeftMat.color.set(blink ? '#ff2a2a' : '#3a0e0e');
         lc.lampRightMat.color.set(!blink ? '#ff2a2a' : '#3a0e0e');
+        lc.glowLeftMat.opacity = blink ? 0.9 : 0;
+        lc.glowRightMat.opacity = !blink ? 0.9 : 0;
       } else {
         lc.lampLeftMat.color.set('#3a0e0e');
         lc.lampRightMat.color.set('#3a0e0e');
+        lc.glowLeftMat.opacity = 0;
+        lc.glowRightMat.opacity = 0;
       }
     }
 
@@ -1291,6 +1569,14 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     const glowTarget = isNight ? 1.85 : 0.22;
     for (const mat of nightEmissiveMaterials) {
       mat.emissiveIntensity = glowTarget;
+    }
+
+    // 4. Animate GLSL Alpine Water ripples & sun specular direction
+    for (const wm of waterMaterials) {
+      wm.uniforms.uTime.value = elapsedSec;
+      if (sunDir) {
+        (wm.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
+      }
     }
   };
 
@@ -1300,7 +1586,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     crossings,
     nightEmissiveMaterials,
     platformLights,
-    waterMeshes,
+    waterMaterials,
     updateDynamic,
     dispose: () => {
       for (const d of disposables) d.dispose();
@@ -1356,7 +1642,6 @@ function buildTrussBridge(
   root: THREE.Group,
   disposables: Array<{ dispose(): void }>
 ): void {
-  // Heavy steel deck girder under both tracks
   const deckProfile = [
     { lat: -6.8, up: -1.4, u: 0 },
     { lat: -6.8, up: -0.22, u: 0.2 },
@@ -1367,7 +1652,6 @@ function buildTrussBridge(
   root.add(new THREE.Mesh(deckGeo, steelMat));
   disposables.push(deckGeo);
 
-  // Top horizontal chords & overhead portal braces
   const topLeftChord = buildExtrudedRibbon(
     route,
     sStart,
@@ -1397,7 +1681,6 @@ function buildTrussBridge(
   root.add(new THREE.Mesh(topLeftChord, steelMat), new THREE.Mesh(topRightChord, steelMat));
   disposables.push(topLeftChord, topRightChord);
 
-  // Warren Truss diagonal bays + concrete river piers
   const bayLen = 18;
   const colGeo = new THREE.BoxGeometry(0.45, 7.2, 0.45);
   const diagGeo = new THREE.BoxGeometry(0.32, 9.6, 0.32);
@@ -1411,7 +1694,6 @@ function buildTrussBridge(
     const rx = Math.cos(sp.heading);
     const rz = Math.sin(sp.heading);
 
-    // Side vertical steel columns + overhead cross-brace
     for (const lat of [-6.65, 2.45]) {
       const col = new THREE.Mesh(colGeo, steelMat);
       col.position.set(sp.x + rx * lat, sp.y + 3.0, sp.z + rz * lat);
@@ -1436,7 +1718,6 @@ function buildTrussBridge(
     brace.rotation.y = -sp.heading;
     root.add(brace);
 
-    // Concrete piers every 3 bays
     if (bayIdx % 3 === 1 && s > sStart + 15 && s < sEnd - 15) {
       const pier = new THREE.Mesh(pierGeo, concreteMat);
       pier.position.set(sp.x + rx * -2.1, sp.y - (drop + 8) * 0.5 - 1.2, sp.z + rz * -2.1);
@@ -1447,6 +1728,9 @@ function buildTrussBridge(
   }
 }
 
+/**
+ * Landwasser-style curved masonry stone viaduct with TRUE sculpted semicircular stone arches!
+ */
 function buildStoneViaduct(
   route: RouteData,
   sStart: number,
@@ -1457,16 +1741,15 @@ function buildStoneViaduct(
   root: THREE.Group,
   disposables: Array<{ dispose(): void }>
 ): void {
-  // Continuous dressed-stone viaduct deck + twin stone parapet walls
   const deckProfile = [
-    { lat: -7.1, up: -3.2, u: 0 },
-    { lat: -7.1, up: 1.05, u: 0.18 },
+    { lat: -7.2, up: -2.4, u: 0 },
+    { lat: -7.2, up: 1.05, u: 0.18 },
     { lat: -6.55, up: 1.05, u: 0.22 },
     { lat: -6.55, up: -0.28, u: 0.3 },
     { lat: 2.35, up: -0.28, u: 0.7 },
     { lat: 2.35, up: 1.05, u: 0.78 },
-    { lat: 2.9, up: 1.05, u: 0.82 },
-    { lat: 2.9, up: -3.2, u: 1.0 },
+    { lat: 3.0, up: 1.05, u: 0.82 },
+    { lat: 3.0, up: -2.4, u: 1.0 },
   ];
   const deckGeo = buildExtrudedRibbon(route, sStart, sEnd, 7, deckProfile, 1 / 12, 0, false);
   const deckMesh = new THREE.Mesh(deckGeo, stoneMat);
@@ -1475,12 +1758,31 @@ function buildStoneViaduct(
   root.add(deckMesh);
   disposables.push(deckGeo);
 
-  // Tall tapered masonry piers + semicircular vault arch haunches every 32m
   const pierSpacing = 32;
   const pierGeo = new THREE.BoxGeometry(10.0, drop + 12, 4.4);
-  const archSpanGeo = new THREE.CylinderGeometry(12.2, 12.2, 9.6, 12, 1, false, 0, Math.PI);
-  const railBarGeo = new THREE.BoxGeometry(0.12, 0.12, 1);
-  disposables.push(pierGeo, archSpanGeo, railBarGeo);
+
+  // Build TRUE semicircular arched masonry spandrel span (ExtrudeGeometry along local X width = 9.6m!)
+  const spanClear = pierSpacing - 3.8;
+  const archR = spanClear * 0.5;
+  const spandrelH = archR + 2.4;
+  const archShape = new THREE.Shape();
+  archShape.moveTo(-archR, -spandrelH);
+  archShape.lineTo(-archR, 0);
+  archShape.lineTo(archR, 0);
+  archShape.lineTo(archR, -spandrelH);
+  // Semicircular vault underside arc
+  archShape.absarc(0, -spandrelH, archR, 0, Math.PI, false);
+  archShape.closePath();
+
+  const archGeo = new THREE.ExtrudeGeometry(archShape, {
+    depth: 9.6,
+    bevelEnabled: false,
+    curveSegments: 14,
+  });
+  // Center extrusion depth along local X (width across tracks) & span along local Z (along track)
+  archGeo.translate(0, 0, -4.8);
+  archGeo.rotateY(Math.PI / 2);
+  disposables.push(pierGeo, archGeo);
 
   for (let s = sStart + 16; s <= sEnd - 12; s += pierSpacing) {
     const sp = route.spline.sampleAt(s);
@@ -1493,23 +1795,19 @@ function buildStoneViaduct(
     pier.castShadow = true;
     root.add(pier);
 
-    // Stone arch barrel between adjacent piers
     if (s + pierSpacing <= sEnd) {
       const midSp = route.spline.sampleAt(s + pierSpacing * 0.5);
       const mrx = Math.cos(midSp.heading);
       const mrz = Math.sin(midSp.heading);
-
-      // Spandrel wall with curved lower arch illusion using angled stone blocks
-      const spandrel = new THREE.Mesh(new THREE.BoxGeometry(9.6, 5.2, pierSpacing - 3.6), stoneMat);
-      spandrel.position.set(midSp.x + mrx * -2.1, midSp.y - 4.4, midSp.z + mrz * -2.1);
-      spandrel.rotation.y = -midSp.heading;
-      root.add(spandrel);
-      disposables.push(spandrel.geometry);
+      const archMesh = new THREE.Mesh(archGeo, stoneMat);
+      archMesh.position.set(midSp.x + mrx * -2.1, midSp.y - 1.2, midSp.z + mrz * -2.1);
+      archMesh.rotation.y = -midSp.heading;
+      archMesh.castShadow = true;
+      root.add(archMesh);
     }
   }
 
-  // Subtle steel parapet safety railing atop both viaduct walls
-  for (const rLat of [-6.85, 2.65]) {
+  for (const rLat of [-6.88, 2.68]) {
     const railGeo = buildExtrudedRibbon(
       route,
       sStart,
@@ -1536,19 +1834,15 @@ function buildSnowShed(
   root: THREE.Group,
   disposables: Array<{ dispose(): void }>
 ): void {
-  // Uphill concrete retaining wall (+right) + sloped roof slab shielding both tracks
   const shedProfile = [
     { lat: -7.1, up: 5.9, u: 0 },
     { lat: 3.1, up: 7.4, u: 0.6 },
     { lat: 3.1, up: -0.5, u: 1.0 },
   ];
   const shedGeo = buildExtrudedRibbon(route, sStart, sEnd, 8, shedProfile, 0.08, 0, false);
-  const shedMesh = new THREE.Mesh(shedGeo, concreteMat);
-  shedMesh.material = concreteMat;
-  root.add(shedMesh);
+  root.add(new THREE.Mesh(shedGeo, concreteMat));
   disposables.push(shedGeo);
 
-  // Open-air valley-side support pillars every 11m (classic Swiss avalanche gallery rhythm!)
   const colGeo = new THREE.BoxGeometry(0.65, 6.4, 0.75);
   disposables.push(colGeo);
   for (let s = sStart + 4; s <= sEnd - 4; s += 11) {
@@ -1568,10 +1862,10 @@ function buildSummitTunnel(
   sEnd: number,
   tunnelMat: THREE.Material,
   stoneMat: THREE.Material,
+  glowTex: THREE.Texture,
   root: THREE.Group,
   disposables: Array<{ dispose(): void }>
 ): void {
-  // Vaulted horseshoe-arch concrete tunnel lining centered at lateral = -2.1m (between both tracks)
   const archPts: Array<{ lat: number; up: number; u: number }> = [];
   const segs = 12;
   const centerLat = -2.1;
@@ -1581,7 +1875,7 @@ function buildSummitTunnel(
 
   archPts.push({ lat: centerLat - rxArch, up: -0.5, u: 0 });
   for (let i = 0; i <= segs; i++) {
-    const ang = Math.PI - (i / segs) * Math.PI; // PI (left) -> 0 (right)
+    const ang = Math.PI - (i / segs) * Math.PI;
     archPts.push({
       lat: centerLat + Math.cos(ang) * rxArch,
       up: springY + Math.sin(ang) * ryArch,
@@ -1591,18 +1885,15 @@ function buildSummitTunnel(
   archPts.push({ lat: centerLat + rxArch, up: -0.5, u: 1 });
 
   const boreGeo = buildExtrudedRibbon(route, sStart, sEnd, 14, archPts, 1 / 12, 0, false);
-  const boreMesh = new THREE.Mesh(boreGeo, tunnelMat);
-  root.add(boreMesh);
+  root.add(new THREE.Mesh(boreGeo, tunnelMat));
   disposables.push(boreGeo);
 
-  // Monumental Dressed-Stone Entry & Exit Tunnel Portals + Rock Wing Walls
   for (const portalS of [sStart, sEnd]) {
     const sp = route.spline.sampleAt(portalS);
     const pGroup = new THREE.Group();
     pGroup.position.set(sp.x, sp.y, sp.z);
     pGroup.rotation.y = -sp.heading;
 
-    // Massive lintel headwall above arch + left/right masonry buttresses overlapping terrain cutout cleanly
     const lintel = new THREE.Mesh(new THREE.BoxGeometry(24, 9.5, 3.2), stoneMat);
     lintel.position.set(-2.1, 11.4, 0);
     const leftWall = new THREE.Mesh(new THREE.BoxGeometry(7.2, 16, 3.2), stoneMat);
@@ -1617,10 +1908,17 @@ function buildSummitTunnel(
     disposables.push(lintel.geometry, leftWall.geometry, rightWall.geometry, crown.geometry);
   }
 
-  // Warm-amber safety guide lamps every 54m along inside walls of the dark tunnel!
   const safetyLampMat = new THREE.MeshBasicMaterial({ color: '#ffad42' });
   const lampGeo = new THREE.BoxGeometry(0.18, 0.22, 0.85);
-  disposables.push(safetyLampMat, lampGeo);
+  const tunnelHaloMat = new THREE.SpriteMaterial({
+    map: glowTex,
+    color: '#ffaa3b',
+    transparent: true,
+    opacity: 0.72,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  disposables.push(safetyLampMat, lampGeo, tunnelHaloMat);
 
   const lampMatrices: THREE.Matrix4[] = [];
   for (let s = sStart + 30; s < sEnd - 25; s += 54) {
@@ -1628,17 +1926,16 @@ function buildSummitTunnel(
     const rx = Math.cos(sp.heading);
     const rz = Math.sin(sp.heading);
     for (const sideLat of [-7.7, 3.5]) {
+      const lx = sp.x + rx * sideLat;
+      const ly = sp.y + 3.4;
+      const lz = sp.z + rz * sideLat;
       lampMatrices.push(
-        sampleToMatrix4(
-          sp.x + rx * sideLat,
-          sp.y + 3.4,
-          sp.z + rz * sideLat,
-          rx, 0, rz,
-          0, 1, 0,
-          sp.tx, 0, sp.tz,
-          new THREE.Matrix4()
-        )
+        sampleToMatrix4(lx, ly, lz, rx, 0, rz, 0, 1, 0, sp.tx, 0, sp.tz, new THREE.Matrix4())
       );
+      const halo = new THREE.Sprite(tunnelHaloMat);
+      halo.position.set(lx, ly, lz);
+      halo.scale.set(2.8, 2.8, 1);
+      root.add(halo);
     }
   }
   const lampInst = new THREE.InstancedMesh(lampGeo, safetyLampMat, lampMatrices.length);
@@ -1658,7 +1955,7 @@ function createChaletStation(
   g.position.set(sp.x + rx * 6.4, sp.y + 0.88, sp.z + rz * 6.4);
   g.rotation.y = -sp.heading;
 
-  const woodMat = new THREE.MeshStandardMaterial({ color: '#6b4930', roughness: 0.88 });
+  const woodMat = new THREE.MeshStandardMaterial({ color: '#6b4930', roughness: 0.86 });
   const roofMat = new THREE.MeshStandardMaterial({ color: '#3b424a', roughness: 0.78 });
   const body = new THREE.Mesh(new THREE.BoxGeometry(5.6, 4.6, 18), woodMat);
   body.position.set(1.8, 2.3, 0);

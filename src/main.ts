@@ -232,6 +232,7 @@ function bootstrap(): void {
   // Main Animation Loop
   let lastTs = performance.now();
   let menuClock = 0;
+  let renderedStaticOverlayFrame = false;
 
   const frame = (now: number) => {
     requestAnimationFrame(frame);
@@ -239,12 +240,14 @@ function bootstrap(): void {
     lastTs = now;
 
     if (mode === 'menu') {
+      renderedStaticOverlayFrame = false;
       menuClock += dt;
       sceneMgr.renderMenuFlyover(menuClock, dt, activeScenario);
       return;
     }
 
     if (mode === 'playing') {
+      renderedStaticOverlayFrame = false;
       cabControls.processKeyboard(dt);
 
       const physEvents = physicsEngine.step(physics, controls, route, activeScenario.adhesion, dt);
@@ -300,16 +303,19 @@ function bootstrap(): void {
       return;
     }
 
-    // Paused or Debrief: still keep the scene cleanly rendered behind the modal
-    sceneMgr.renderSimulation(
-      physics,
-      controls,
-      sigState,
-      aiDirector.state,
-      activeScenario,
-      sigState.elapsedSec,
-      0
-    );
+    // Paused or Debrief: render once cleanly and stay idle to save battery and keep UI snappy!
+    if (!renderedStaticOverlayFrame) {
+      renderedStaticOverlayFrame = true;
+      sceneMgr.renderSimulation(
+        physics,
+        controls,
+        sigState,
+        aiDirector.state,
+        activeScenario,
+        sigState.elapsedSec,
+        0
+      );
+    }
   };
 
   requestAnimationFrame(frame);
