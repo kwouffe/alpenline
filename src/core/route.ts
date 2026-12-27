@@ -1,5 +1,6 @@
 import type {
   LevelCrossingDef,
+  RegionId,
   SignalDef,
   SpeedZone,
   StationDef,
@@ -11,6 +12,7 @@ import { TrackSpline } from './spline.ts';
 import type { HorizontalSegment, VerticalControlPoint } from './spline.ts';
 
 export interface RouteData {
+  region: RegionId;
   name: string;
   code: string;
   spline: TrackSpline;
@@ -296,6 +298,7 @@ export function createAlpineRoute(): RouteData {
   };
 
   return {
+    region: 'alpine',
     name: 'AlpenLine · Gotthard–Seeblick Corridor',
     code: 'IC-81',
     spline,

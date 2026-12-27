@@ -1,38 +1,34 @@
-import type { TrainControls, TrainPhysicsState } from '../types.ts';
+import type { TrainControls, TrainModelDef, TrainPhysicsState } from '../types.ts';
 import type { RouteData } from './route.ts';
+import { ALPINE_TRAIN } from './trains.ts';
 
 /**
- * Physical constants modeled after a modern European 4-car Alpine InterCity consist:
- * 1x Bo'Bo' Electric Locomotive (Re 460 / Vectron class: 84t, 6.4 MW, 300 kN starting TE)
- * 3x Panoramic EW IV / EuroCity Coaches (3 x 46t = 138t)
- * Total consist mass: 222 metric tons (222,000 kg)
- * Total consist length: ~101 meters
+ * Default Alpine consist geometry & spec constants (exported for tests & alignment).
  */
 export const CONSIST_SPEC = {
   locoMassKg: 84_000,
   coachMassKg: 46_000,
   coachCount: 3,
   totalMassKg: 222_000,
-  // Rotational inertia factor (wheels, traction motors, gears) ~6%
   effectiveMassKg: 235_320,
-  maxPowerWatts: 6_400_000, // 6.4 MW continuous electric traction
-  maxTractiveEffortN: 300_000, // 300 kN starting tractive effort
-  maxDynamicBrakeN: 165_000, // 165 kN regenerative braking
-  maxPneumaticBrakeN: 260_000, // 260 kN full service/emergency disc + tread braking
-  adhesiveWeightN: 84_000 * 9.80665, // Powered Bo'Bo' loco axle load
-  maxSpeedMs: 160 / 3.6, // 160 km/h design ceiling
+  maxPowerWatts: 6_400_000,
+  maxTractiveEffortN: 300_000,
+  maxDynamicBrakeN: 165_000,
+  maxPneumaticBrakeN: 260_000,
+  adhesiveWeightN: 84_000 * 9.80665,
+  maxSpeedMs: 160 / 3.6,
   carLengthM: 24.5,
   locoLengthM: 19.2,
   gapM: 1.0,
 } as const;
 
 const GRAVITY = 9.80665;
-const RAIL_JOINT_SPACING_M = 36.0; // Continuous welded rail expansion joints / bridges
+const RAIL_JOINT_SPACING_M = 36.0;
 
 export function createInitialControls(): TrainControls {
   return {
     powerLever: 0,
-    airBrakeLever: 0.35, // Parked safely with holding brake applied
+    airBrakeLever: 0.35,
     reverser: 1,
     emergency: false,
     horn: false,
@@ -81,10 +77,19 @@ export function createInitialPhysicsState(startS: number, route: RouteData): Tra
 
 export class RailPhysicsEngine {
   private accumulator = 0;
-  private readonly fixedDt = 1 / 120; // 120 Hz substeps for rock-solid spring & brake stability
+  private readonly fixedDt = 1 / 120;
   private lastJointIndex = 0;
   private prevAccel = 0;
   private smoothedTeN = 0;
+  private model: TrainModelDef = ALPINE_TRAIN;
+
+  setTrainModel(model: TrainModelDef): void {
+    this.model = model;
+  }
+
+  getTrainModel(): TrainModelDef {
+    return this.model;
+  }
 
   reset(startS: number): void {
     this.accumulator = 0;
@@ -93,9 +98,6 @@ export class RailPhysicsEngine {
     this.smoothedTeN = 0;
   }
 
-  /**
-   * Advance train physics by `frameDt` seconds (clamped to avoid spiral of death on tab switch).
-   */
   step(
     state: TrainPhysicsState,
     controls: TrainControls,
@@ -187,6 +189,16 @@ export class RailPhysicsEngine {
       state.brakeCylinderBar += Math.sign(bcDiff) * bcRate * dt;
     }
 
+    // Active consist dynamic specs
+    const totalMassKg = this.model.totalMassTons * 1000;
+    const effectiveMassKg = totalMassKg * 1.06;
+    const maxPowerW = this.model.powerMw * 1_000_000;
+    const maxTeN = this.model.maxTractiveKn * 1000;
+    const maxDynBrakeN = this.model.maxDynamicBrakeKn * 1000;
+    const maxPneuBrakeN = this.model.maxPneumaticBrakeKn * 1000;
+    const adhesiveWeightN = totalMassKg * this.model.adhesiveRatio * GRAVITY;
+    const maxSpeedMs = this.model.maxSpeedKmh / 3.6;
+
     // 3. Electric Traction & Regenerative Dynamic Braking
     const vAbs = Math.abs(state.speedMs);
     let desiredTeN = 0;
@@ -194,23 +206,19 @@ export class RailPhysicsEngine {
     if (!state.tractionInterlock && controls.reverser !== 0) {
       const lever = controls.powerLever;
       if (lever > 0.01) {
-        // Hyperbolic power envelope: F = min(F_max, P_max / v)
-        const powerLimitedF = vAbs > 1.2 ? CONSIST_SPEC.maxPowerWatts / vAbs : CONSIST_SPEC.maxTractiveEffortN;
-        const availableMaxF = Math.min(CONSIST_SPEC.maxTractiveEffortN, powerLimitedF);
-        // Smooth high-speed taper above 155 km/h
-        const speedTaper = Math.max(0, Math.min(1, (CONSIST_SPEC.maxSpeedMs - vAbs) / 5.5));
+        const powerLimitedF = vAbs > 1.2 ? maxPowerW / vAbs : maxTeN;
+        const availableMaxF = Math.min(maxTeN, powerLimitedF);
+        const speedTaper = Math.max(0, Math.min(1, (maxSpeedMs - vAbs) / 5.5));
         desiredTeN = lever * availableMaxF * speedTaper * controls.reverser;
       } else if (lever < -0.01) {
-        // Dynamic / regenerative brake opposes current motion, fades cleanly below 4 m/s (~14 km/h)
         const lowSpeedFade = Math.min(1, vAbs / 3.5);
-        const dynMag = Math.abs(lever) * CONSIST_SPEC.maxDynamicBrakeN * lowSpeedFade;
+        const dynMag = Math.abs(lever) * maxDynBrakeN * lowSpeedFade;
         const motionDir = Math.abs(state.speedMs) > 0.05 ? Math.sign(state.speedMs) : 0;
         desiredTeN = -motionDir * dynMag;
       }
     }
 
-    // Traction inverter ramp rate limit (~280 kN/s) for authentic smooth electrical build-up
-    const teRamp = 280_000 * dt;
+    const teRamp = 320_000 * dt;
     const teDiff = desiredTeN - this.smoothedTeN;
     if (Math.abs(teDiff) <= teRamp) {
       this.smoothedTeN = desiredTeN;
@@ -224,19 +232,16 @@ export class RailPhysicsEngine {
       state.sandLevel > 0.001 &&
       (vAbs > 0.05 || Math.abs(this.smoothedTeN) > 5000);
     if (sandActive) {
-      state.sandLevel = Math.max(0, state.sandLevel - dt * 0.014); // ~70 sec continuous sand reserve
+      state.sandLevel = Math.max(0, state.sandLevel - dt * 0.014);
     }
-    // Tunnel dries the rails slightly!
     const tunnelDryBonus = state.tunnelFactor * 0.11;
     const sandBonus = sandActive ? 0.12 : 0;
-    // Slight velocity drop in adhesion (Curtius-Kniffler effect)
-    const effectiveMu = Math.min(0.42, (baseAdhesionMu + tunnelDryBonus + sandBonus) / (1 + 0.011 * vAbs));
-    const adhesionLimitN = CONSIST_SPEC.adhesiveWeightN * effectiveMu;
+    const effectiveMu = Math.min(0.42, (baseAdhesionMu + tunnelDryBonus + sandBonus) / (1 + 0.008 * vAbs));
+    const adhesionLimitN = adhesiveWeightN * effectiveMu;
 
     let appliedTeN = this.smoothedTeN;
     const absTe = Math.abs(appliedTeN);
     if (absTe > adhesionLimitN && desiredTeN * state.speedMs >= -1000) {
-      // Wheelslip! Excess torque spins wheels and drops kinetic friction slightly
       const excessRatio = (absTe - adhesionLimitN) / Math.max(1, adhesionLimitN);
       state.wheelSlip = Math.min(1, state.wheelSlip + (excessRatio * 2.6 + 0.35) * dt);
       state.isSlipping = true;
@@ -251,49 +256,42 @@ export class RailPhysicsEngine {
 
     // 5. Pneumatic Braking Force
     const brakeRatio = state.brakeCylinderBar / 3.8;
-    // Slightly higher shoe friction at very low speed
     const lowSpeedGrip = 1 + 0.14 * Math.exp(-vAbs / 6);
-    const pneumaticBrakeMaxN = brakeRatio * CONSIST_SPEC.maxPneumaticBrakeN * lowSpeedGrip;
+    const pneumaticBrakeMaxN = brakeRatio * maxPneuBrakeN * lowSpeedGrip;
     state.pneumaticBrakeKn = pneumaticBrakeMaxN / 1000;
 
     // 6. Resistances: Davis Equation + Grade Force + Curve Resistance
-    // Davis: R = A + B*v + C*v^2 (realistic streamlined European IC trainset)
-    const massTons = CONSIST_SPEC.totalMassKg / 1000;
-    const tunnelAeroMult = 1 + 0.55 * state.tunnelFactor; // Piston effect inside single/double bore tunnel
+    const massTons = this.model.totalMassTons;
+    const tunnelAeroMult = 1 + 0.45 * state.tunnelFactor;
     const davisN =
       vAbs > 0.01
-        ? massTons * (11.5 + 0.24 * vAbs) + 4.8 * tunnelAeroMult * vAbs * vAbs
+        ? massTons * (9.8 + 0.19 * vAbs) + this.model.aeroDragCoeff * tunnelAeroMult * vAbs * vAbs
         : 0;
 
-    // Curve flange drag: R_curve ≈ (650 / R_meters) N per ton -> 650 * |k| * massTons
     const curveDragN = vAbs > 0.01 ? 620 * Math.abs(sample.curvature) * massTons : 0;
 
-    // Gravitational grade force along track tangent (+grade pulls backward)
     const sinTheta = sample.grade / Math.sqrt(1 + sample.grade * sample.grade);
-    const gradeForceN = -CONSIST_SPEC.totalMassKg * GRAVITY * sinTheta;
+    const gradeForceN = -totalMassKg * GRAVITY * sinTheta;
 
-    // Combine forces and handle static friction hold cleanly at standstill
     const drivingForceN = appliedTeN + gradeForceN;
     const resistiveMagN = pneumaticBrakeMaxN + davisN + curveDragN;
 
     let netForceN = 0;
     if (vAbs < 0.04 && Math.abs(drivingForceN) <= resistiveMagN + 1200) {
-      // Static hold at zero speed (prevents micro-creep on slopes when brakes are held!)
       state.speedMs = 0;
       netForceN = 0;
     } else {
       const motionDir = vAbs >= 0.04 ? Math.sign(state.speedMs) : Math.sign(drivingForceN);
       netForceN = drivingForceN - motionDir * resistiveMagN;
-      const nextV = state.speedMs + (netForceN / CONSIST_SPEC.effectiveMassKg) * dt;
-      // Prevent braking from reversing direction in a single substep
+      const nextV = state.speedMs + (netForceN / effectiveMassKg) * dt;
       if (state.speedMs !== 0 && Math.sign(nextV) !== Math.sign(state.speedMs) && Math.abs(appliedTeN) < resistiveMagN) {
         state.speedMs = 0;
       } else {
-        state.speedMs = Math.max(-25 / 3.6, Math.min(CONSIST_SPEC.maxSpeedMs, nextV));
+        state.speedMs = Math.max(-25 / 3.6, Math.min(maxSpeedMs, nextV));
       }
     }
 
-    const accel = netForceN / CONSIST_SPEC.effectiveMassKg;
+    const accel = netForceN / effectiveMassKg;
     state.jerkMs3 = (accel - this.prevAccel) / dt;
     this.prevAccel = accel;
     state.accelMs2 = accel;

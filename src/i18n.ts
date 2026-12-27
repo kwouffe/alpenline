@@ -19,9 +19,18 @@ export interface Translations {
   pageTitle: string;
   // Title screen
   brandSub: string;
+  brandSubJapan: string;
   brandSpec1: string;
   brandSpec2: string;
   brandSpec3: string;
+  brandSpecJapan2: string;
+  brandSpecJapan3: string;
+  regionAlpsTab: string;
+  regionAlpsSub: string;
+  regionJapanTab: string;
+  regionJapanSub: string;
+  selectTrainHeading: string;
+  selectTrainHint: string;
   selectService: string;
   selectHint: string;
   adhesionLabel: string;
@@ -53,6 +62,7 @@ export interface Translations {
   doorLockBadge: string;
   endLabel: string;
   profileTitle: string;
+  profileTitleJapan: string;
   // Controls
   powerTitle: string;
   coastLabel: string;
@@ -140,11 +150,20 @@ export interface Translations {
 }
 
 const FR: Translations = {
-  pageTitle: 'AlpenLine — Simulateur Ferroviaire Alpin 3D',
+  pageTitle: 'AlpenLine — Simulateur Ferroviaire 3D (Alpes & Shinkansen Japon)',
   brandSub: 'CORRIDOR ALPIN · SIMULATEUR FERROVIAIRE 11,2 KM',
+  brandSubJapan: 'CORRIDOR TOKAIDO–FUJI · SHINKANSEN 24,0 KM · 320 KM/H',
   brandSpec1: 'Re 460 / IC-81 · 6,4 MW',
   brandSpec2: '222 t · Physique 120 Hz',
   brandSpec3: 'ETCS · Frein Westinghouse',
+  brandSpecJapan2: 'Ligne Grande Vitesse · 24 km',
+  brandSpecJapan3: 'ATC-NS · Frein Régénératif EMU',
+  regionAlpsTab: 'ALPES · IC-81',
+  regionAlpsSub: '11,2 km · 160 km/h',
+  regionJapanTab: 'JAPON · SHINKANSEN',
+  regionJapanSub: '24 km · 6 rames · 320 km/h',
+  selectTrainHeading: 'CHOISIR UNE RAME SHINKANSEN (6 MODÈLES)',
+  selectTrainHint: 'Aperçu 3D en direct · Physique réaliste',
   selectService: 'CHOISIR UN SERVICE',
   selectHint: 'Sélectionnez une mission · Tactile Mobile & Clavier',
   adhesionLabel: 'Adhérence μ =',
@@ -181,6 +200,7 @@ const FR: Translations = {
   doorLockBadge: 'PORTE',
   endLabel: 'FIN',
   profileTitle: 'Profil altimétrique, ouvrages et signaux sur 2,2 km',
+  profileTitleJapan: 'Profil grande vitesse Tokaido–Fuji sur 4,6 km',
 
   powerTitle: 'TRAC / DYN',
   coastLabel: 'LIBRE',
@@ -203,7 +223,7 @@ const FR: Translations = {
   emrgReset: 'RÉARM.',
   emrgStop: 'ARRÊT',
 
-  awsTag: 'KVB / SIGNAL',
+  awsTag: 'KVB / ATC',
   awsTapSuffix: 'TOUCHEZ / [F]',
   awsDangerAhead: 'SIGNAL FERMÉ À L’AVANT',
   awsCautionAhead: 'AVERTISSEMENT — ACQUITTER',
@@ -215,7 +235,7 @@ const FR: Translations = {
   evAwsAck: 'Avertissement signal acquitté',
   evSignalCleared: (sig) => `Signal ${sig} passé à VOIE LIBRE`,
   evSpad: 'FRANCHISSEMENT CARRÉ ! Freinage d’urgence déclenché',
-  evAwsMissed: 'Vigilance KVB manquée — Freinage d’urgence automatique !',
+  evAwsMissed: 'Vigilance KVB/ATC manquée — Freinage d’urgence automatique !',
   evWhistleAck: 'Pancarte Siffler respectée (+25 pts)',
   evRoughJerk: 'Freinage brusque — Assouplissez la commande',
   evMissedStation: (st) => `Arrêt manqué : ${st} !`,
@@ -242,10 +262,10 @@ const FR: Translations = {
   qualityMedium: 'MOYENNE',
   qualityEco: 'ÉCO 60 FPS',
   volumeLabel: 'Volume audio principal',
-  manualTitle: 'Mémo du conducteur alpin',
+  manualTitle: 'Mémo du conducteur (Alpes & Shinkansen)',
   manualItems: [
-    '<strong>Frein pneumatique Westinghouse :</strong> La pression des cylindres (<code>CF</code>) répond avec un délai à la conduite générale (<code>CG</code>) — anticipez vos freinages 350 à 500 m avant les gares.',
-    '<strong>Frein rhéostatique / récupératif :</strong> Tirez le levier gauche sous 0 (<code>D1–D3</code>) dans la pente à -2,6 % pour réguler votre vitesse sans user les sabots et récupérer des kWh.',
+    '<strong>Frein pneumatique Westinghouse :</strong> La pression des cylindres (<code>CF</code>) répond avec un délai à la conduite générale (<code>CG</code>) — anticipez vos freinages 350 à 500 m avant les gares (et 1,5 à 2 km à 320 km/h en Shinkansen).',
+    '<strong>Frein rhéostatique / récupératif :</strong> Tirez le levier gauche sous 0 (<code>D1–D3</code>) pour ralentir avec douceur et récupérer de l’énergie.',
     '<strong>Patinage & Sablage :</strong> Sous la pluie ou la neige, réduisez la traction si <code>PATIN.</code> clignote et maintenez <code>SABLE</code> (<code>X</code>) pour retrouver l’adhérence.',
     '<strong>Signalisation & Sifflet :</strong> Acquittez les avertissements jaunes/rouges (<code>F</code> ou touchez la bannière) et actionnez le sifflet aux pancartes <code>S</code>.',
     '<strong>Arrêts en gare :</strong> Immobilisez la tête du train près du repère bleu <code>H</code>, ouvrez les <code>PORTES</code> (<code>O</code>), puis refermez-les pour libérer la traction.',
@@ -280,6 +300,10 @@ const FR: Translations = {
     felswand: { name: 'Rochefalaise', subtitle: 'Halte en falaise · 500 m' },
     gletscherpass: { name: 'Col-du-Glacier', subtitle: 'Sommet alpin · 554 m' },
     seeblick: { name: 'Rive-du-Lac', subtitle: 'Terminus lacustre · 458 m' },
+    shin_yokohama: { name: 'Shin-Yokohama', subtitle: 'Hub Shinkansen · 新横浜' },
+    odawara: { name: 'Odawara', subtitle: 'Baie de Sagami · 小田原' },
+    shin_fuji: { name: 'Shin-Fuji', subtitle: 'Vue Mont Fuji · 新富士' },
+    shizuoka: { name: 'Shizuoka', subtitle: 'Terminus Tokaido · 静岡' },
   },
   scenarios: {
     morning_express: {
@@ -314,15 +338,56 @@ const FR: Translations = {
       difficulty: 'Expert',
       durationLabel: '4 min · Neige',
     },
+    japan_sakura: {
+      title: 'Sakura Fuji Express',
+      subtitle: 'Printemps · Mont Fuji · 320 km/h',
+      description:
+        'Parcours Tokaido–Fuji complet de 23,7 km entre cerisiers en fleurs, baie de Sagami, tunnel d’Hakone et Mont Fuji jusqu’à Shizuoka.',
+      difficulty: 'Standard',
+      durationLabel: '8 min · 320 km/h',
+    },
+    japan_typhoon: {
+      title: 'Mousson du Pacifique',
+      subtitle: 'Forte pluie · Viaduc LGV',
+      description:
+        'Tenez l’horaire à plus de 280 km/h sous la pluie battante le long du Pacifique et anticipez les longues distances de freinage.',
+      difficulty: 'Difficile',
+      durationLabel: '8 min · Pluie',
+    },
+    japan_night: {
+      title: 'Dernier Nozomi de Nuit',
+      subtitle: 'Nuit étoilée · Tunnel d’Hakone',
+      description:
+        'Départ d’Odawara sous les étoiles, traversée à haute vitesse du tunnel de 2,1 km et arrêts millimétrés à Shin-Fuji et Shizuoka.',
+      difficulty: 'Difficile',
+      durationLabel: '5 min · Nuit',
+    },
+    japan_winter: {
+      title: 'Sprint Hivernal du Fuji',
+      subtitle: 'Neige · Pont Fujikawa',
+      description:
+        'Sprint hivernal depuis Shin-Fuji face au Mont Fuji enneigé jusqu’à Shizuoka sur rails glissants avec freinage régénératif.',
+      difficulty: 'Expert',
+      durationLabel: '3 min · Neige',
+    },
   },
 };
 
 const EN: Translations = {
-  pageTitle: 'AlpenLine — 3D Alpine Railway Simulator',
+  pageTitle: 'AlpenLine — 3D Rail Simulator (Alps & Japan Shinkansen)',
   brandSub: 'GOTTHARD – SEEBLICK CORRIDOR · 11.2 KM ALPINE RAIL SIMULATOR',
+  brandSubJapan: 'TOKAIDO–FUJI CORRIDOR · 24.0 KM SHINKANSEN · 320 KM/H',
   brandSpec1: 'Re 460 / IC-81 · 6.4 MW',
   brandSpec2: '222 t · 120 Hz Physics',
   brandSpec3: 'ETCS · Westinghouse Air',
+  brandSpecJapan2: 'High-Speed Corridor · 24 km',
+  brandSpecJapan3: 'ATC-NS · EMU Regen Brake',
+  regionAlpsTab: 'ALPS · IC-81',
+  regionAlpsSub: '11.2 km · 160 km/h',
+  regionJapanTab: 'JAPAN · SHINKANSEN',
+  regionJapanSub: '24 km · 6 trains · 320 km/h',
+  selectTrainHeading: 'SELECT SHINKANSEN TRAINSET (6 MODELS)',
+  selectTrainHint: 'Live 3D preview · Authentic EMU physics',
   selectService: 'SELECT SERVICE',
   selectHint: 'Tap a timetable run · Mobile Touch & Desktop Ready',
   adhesionLabel: 'Adhesion μ =',
@@ -359,6 +424,7 @@ const EN: Translations = {
   doorLockBadge: 'DOOR',
   endLabel: 'END',
   profileTitle: '2.2 km Track Elevation, Structures & Speed Profile',
+  profileTitleJapan: '4.6 km High-Speed Tokaido–Fuji Track Profile',
 
   powerTitle: 'PWR / DYN',
   coastLabel: 'COAST',
@@ -381,7 +447,7 @@ const EN: Translations = {
   emrgReset: 'RESET',
   emrgStop: 'STOP',
 
-  awsTag: 'AWS / PZB',
+  awsTag: 'AWS / ATC',
   awsTapSuffix: 'TAP / [F]',
   awsDangerAhead: 'DANGER SIGNAL AHEAD',
   awsCautionAhead: 'CAUTION ASPECT — ACKNOWLEDGE',
@@ -390,10 +456,10 @@ const EN: Translations = {
   boardingProgress: (pct) => `BOARDING PASSENGERS · ${pct}%`,
 
   evDepart: (st) => `Depart ${st} · Release brakes & advance power`,
-  evAwsAck: 'AWS / PZB Acknowledged',
+  evAwsAck: 'AWS / ATC Acknowledged',
   evSignalCleared: (sig) => `Signal ${sig} cleared to GREEN`,
   evSpad: 'SPAD — Passed Red Signal! Emergency Brake Applied',
-  evAwsMissed: 'AWS Missed — Automatic Emergency Brake Intervention!',
+  evAwsMissed: 'AWS/ATC Missed — Automatic Emergency Brake Intervention!',
   evWhistleAck: 'Whistle Board Acknowledged (+25 pts)',
   evRoughJerk: 'Rough Braking / Jerk — Smooth out handle inputs',
   evMissedStation: (st) => `Missed Station: ${st}!`,
@@ -420,12 +486,12 @@ const EN: Translations = {
   qualityMedium: 'MEDIUM',
   qualityEco: 'ECO 60FPS',
   volumeLabel: 'Master Audio Volume',
-  manualTitle: 'Alpine Driver Quick Reference',
+  manualTitle: 'Driver Quick Reference (Alps & Shinkansen)',
   manualItems: [
-    '<strong>Westinghouse Air Brake:</strong> Brake Cylinder pressure (<code>BC</code>) lags behind Brake Pipe (<code>BP</code>) — start braking 350–500 m before stations and speed drops.',
-    '<strong>Dynamic Regen Brake:</strong> Pull the left lever below 0 (<code>D1–D3</code>) on the -2.6% descent to hold speed smoothly and recover kWh.',
+    '<strong>Westinghouse Air Brake:</strong> Brake Cylinder pressure (<code>BC</code>) lags behind Brake Pipe (<code>BP</code>) — start braking 350–500 m before Alpine stops, and 1.5–2.0 km ahead at 320 km/h on Shinkansen.',
+    '<strong>Dynamic Regen Brake:</strong> Pull the left lever below 0 (<code>D1–D3</code>) to smoothly decelerate and recover kWh.',
     '<strong>Wheelslip & Sand:</strong> In Rain or Snow, ease power if <code>SLIP</code> flashes and hold <code>SAND</code> (<code>X</code>) for instant grip.',
-    '<strong>AWS / PZB & Whistles:</strong> Acknowledge amber/red warnings (<code>F</code> or tap banner) and sound the Horn at <code>P</code> boards.',
+    '<strong>AWS / ATC & Whistles:</strong> Acknowledge amber/red warnings (<code>F</code> or tap banner) and sound the Horn at <code>P</code> boards.',
     '<strong>Stations:</strong> Stop near the blue <code>H</code> marker, tap <code>DOORS</code> (<code>O</code>) to board, then close doors to release traction lock.',
   ],
 
@@ -458,6 +524,10 @@ const EN: Translations = {
     felswand: { name: 'Felswand', subtitle: 'Cliffside Halt · 500 m' },
     gletscherpass: { name: 'Gletscherpass', subtitle: 'Alpine Summit · 554 m' },
     seeblick: { name: 'Seeblick Terminus', subtitle: 'Lakefront Terminal · 458 m' },
+    shin_yokohama: { name: 'Shin-Yokohama', subtitle: 'Shinkansen Hub · 新横浜' },
+    odawara: { name: 'Odawara', subtitle: 'Sagami Bay · 小田原' },
+    shin_fuji: { name: 'Shin-Fuji', subtitle: 'Mount Fuji Vista · 新富士' },
+    shizuoka: { name: 'Shizuoka', subtitle: 'Tokaido Terminus · 静岡' },
   },
   scenarios: {
     morning_express: {
@@ -491,6 +561,38 @@ const EN: Translations = {
         'Start high at Gletscherpass in active snowfall and master dynamic + air braking down the icy Alpine descent to Seeblick.',
       difficulty: 'Expert',
       durationLabel: '4 min · Snow',
+    },
+    japan_sakura: {
+      title: 'Sakura Fuji Express',
+      subtitle: 'Spring Sunrise · Mount Fuji · 320 km/h',
+      description:
+        'Full 23.7 km Tokaido–Fuji Shinkansen run from Shin-Yokohama past Sagami Bay, Hakone Tunnel, and Mount Fuji to Shizuoka.',
+      difficulty: 'Standard',
+      durationLabel: '8 min · 320 km/h',
+    },
+    japan_typhoon: {
+      title: 'Pacific Monsoon Run',
+      subtitle: 'Heavy Rain · High-Speed Viaduct',
+      description:
+        'Hold 280+ km/h schedule through torrential Pacific rain along the elevated viaduct and manage extended braking distances.',
+      difficulty: 'Challenging',
+      durationLabel: '8 min · Rain',
+    },
+    japan_night: {
+      title: 'Last Nozomi Night',
+      subtitle: 'Starlit Tokyo–Shizuoka · ATC',
+      description:
+        'Depart Odawara under the stars, blast through the 2.1 km Hakone Tunnel, and nail pinpoint station stops at Shin-Fuji & Shizuoka.',
+      difficulty: 'Challenging',
+      durationLabel: '5 min · Night',
+    },
+    japan_winter: {
+      title: 'Snowy Mount Fuji Sprint',
+      subtitle: 'Winter Snow · Fujikawa Bridge',
+      description:
+        'High-speed winter sprint from Shin-Fuji across the Fujikawa Bridge to Shizuoka in falling snow with reduced rail adhesion.',
+      difficulty: 'Expert',
+      durationLabel: '3 min · Snow',
     },
   },
 };

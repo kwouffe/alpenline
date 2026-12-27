@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { createAlpineRoute } from '../src/core/route.ts';
+import { createJapanShinkansenRoute } from '../src/core/japanRoute.ts';
+import { SHINKANSEN_MODELS, getTrainModel } from '../src/core/trains.ts';
 import {
   RailPhysicsEngine,
   createInitialControls,
   createInitialPhysicsState,
 } from '../src/core/physics.ts';
-import { SCENARIOS } from '../src/core/scenarios.ts';
+import { SCENARIOS, getScenariosForRegion } from '../src/core/scenarios.ts';
 import { SignalingAndDispatch } from '../src/core/signaling.ts';
 
 describe('TrackSpline & Alpine Route Civil Engineering', () => {
@@ -57,6 +59,54 @@ describe('TrackSpline & Alpine Route Civil Engineering', () => {
     expect(climb.grade).toBeGreaterThan(0.022);
     const descent = route.spline.sampleAt(8500);
     expect(descent.grade).toBeLessThan(-0.022);
+  });
+});
+
+describe('Japan Shinkansen Corridor & 6 High-Speed Models', () => {
+  const japanRoute = createJapanShinkansenRoute();
+
+  it('builds a valid 24.0 km Tokaido–Fuji Shinkansen spline with level stations and 320 km/h speed zones', () => {
+    expect(japanRoute.region).toBe('japan');
+    expect(japanRoute.spline.totalLength).toBe(24000);
+    expect(japanRoute.stations.length).toBe(4);
+    expect(japanRoute.getSpeedLimitAt(3000)).toBe(320);
+
+    for (let s = 0; s <= japanRoute.spline.totalLength; s += 600) {
+      const p = japanRoute.spline.sampleAt(s);
+      expect(Math.hypot(p.tx, p.ty, p.tz)).toBeCloseTo(1, 4);
+      expect(Math.hypot(p.rx, p.ry, p.rz)).toBeCloseTo(1, 4);
+      expect(Math.hypot(p.ux, p.uy, p.uz)).toBeCloseTo(1, 4);
+      expect(p.tx * p.rx + p.ty * p.ry + p.tz * p.rz).toBeCloseTo(0, 3);
+    }
+
+    for (const st of japanRoute.stations) {
+      const stop = japanRoute.spline.sampleAt(st.sStop);
+      expect(Math.abs(stop.grade)).toBeLessThan(0.002);
+    }
+  });
+
+  it('provides at least 6 distinct Shinkansen models and 4 Japanese scenarios', () => {
+    expect(SHINKANSEN_MODELS.length).toBeGreaterThanOrEqual(6);
+    const uniqueNoseStyles = new Set(SHINKANSEN_MODELS.map((m) => m.noseStyle));
+    expect(uniqueNoseStyles.size).toBe(6);
+    expect(getScenariosForRegion('japan').length).toBe(4);
+  });
+
+  it('accelerates the E5 Hayabusa Shinkansen cleanly above 290 km/h', () => {
+    const engine = new RailPhysicsEngine();
+    const e5 = getTrainModel('shinkansen_e5');
+    engine.setTrainModel(e5);
+    const state = createInitialPhysicsState(1600, japanRoute);
+    const controls = createInitialControls();
+    controls.airBrakeLever = 0;
+    controls.powerLever = 1.0;
+    engine.reset(state.s);
+
+    for (let i = 0; i < 60 * 140; i++) {
+      engine.step(state, controls, japanRoute, 0.34, 1 / 60);
+    }
+    expect(state.speedKmh).toBeGreaterThan(290);
+    expect(state.speedKmh).toBeLessThanOrEqual(322);
   });
 });
 

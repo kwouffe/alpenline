@@ -1,6 +1,6 @@
-# AlpenLine — Simulateur Ferroviaire Alpin 3D
+# AlpenLine — Simulateur Ferroviaire 3D (Alpes & Japon Shinkansen)
 
-Simulateur ferroviaire 3D conçu pour mobile et ordinateur dans le navigateur, doté d'une géométrie de voie de génie civil, d'une physique longitudinale et pneumatique à 120 Hz, d'une signalisation dynamique, d'un monde alpin procédural en 3D et d'un synthétiseur sonore Web Audio temps réel.
+Simulateur ferroviaire 3D conçu pour mobile et ordinateur dans le navigateur, réunissant un **corridor alpin de 11,25 km** et une **ligne grande vitesse japonaise Tokaido–Fuji de 24,0 km** avec **6 modèles de Shinkansen** jusqu'à **320 km/h**, une physique à 120 Hz, un rendu 3D PBR/GLSL et un synthétiseur sonore Web Audio temps réel.
 
 **Jouer en ligne (FR / EN) :** https://kwouffe.github.io/alpenline/
 
@@ -8,18 +8,17 @@ Simulateur ferroviaire 3D conçu pour mobile et ordinateur dans le navigateur, d
 
 ## Points forts
 
+- **Deux corridors complets : Alpes (11,25 km) & Japon Shinkansen (24,0 km)**
+  - **Corridor Alpin (`IC-81` · 160 km/h) :** Locomotive électrique `Re 460` (6,4 MW), viaduc courbe en pierre, galerie pare-avalanche, tunnel sommital, lac et chalets suisses (`Val-de-Thal`, `Pont-du-Torrent`, `Rochefalaise`, `Col-du-Glacier`, `Rive-du-Lac`).
+  - **Corridor Japon Shinkansen (`Tokaido–Fuji` · 320 km/h) :** 4 gares JR bilingues (`Shin-Yokohama 新横浜`, `Odawara 小田原`, `Shin-Fuji 新富士`, `Shizuoka 静岡`), vue sur le **Mont Fuji**, cerisiers Sakura en fleurs, baie de Sagami, portails Torii, murs antibruit LGV, tunnel d'Hakone de 2,1 km et 4 scénarios dédiés.
+- **6 modèles de Shinkansen sculptés en 3D (`src/core/trains.ts`)**
+  - **N700S** (`300 km/h` · 13,2 MW), **E5 Hayabusa** (`320 km/h` · 14,0 MW), **E6 Komachi** (`320 km/h` · 13,5 MW), **Série 500 Nozomi** (`300 km/h` · 14,4 MW), **E7 / W7 Kagayaki** (`275 km/h` · 12,8 MW) et **Série 0 Hikari 1964** (`240 km/h` · 9,8 MW), chacun avec nez aérodynamique distinct, livrée PBR et courbes de traction/freinage propres.
 - **Interface française intégrale (+ bascule FR / EN instantanée)** (`src/i18n.ts`)
-  - Terminologie ferroviaire francophone authentique : Conduite Générale (`CG`), Cylindres de Frein (`CF`), contrôle de signal `KVB`, pancartes Siffler `S`, repères d'arrêt `H`, noms de gares alpines (`Val-de-Thal`, `Pont-du-Torrent`, `Rochefalaise`, `Col-du-Glacier`, `Rive-du-Lac`) y compris sur les panneaux 3D le long de la ligne.
-- **Tracé de voie de génie civil (`src/core/spline.ts`)**
-  - Séparation de l'alignement horizontal (alignements droits, raccordements clothoïdes, courbes circulaires) et du profil en long (pentes constantes et courbes verticales paraboliques) sur un corridor alpin double voie de **11,25 km**.
-  - Dévers réaliste jusqu'à `5,8°` en courbe et paliers strictement plats (`0,0 %`) dans les 5 gares.
+  - Terminologie ferroviaire authentique (`CG`, `CF`, `KVB / ATC`, pancartes `S`, repères `H`, cadran dynamique 0–160 km/h ou 0–340 km/h).
 - **Physique ferroviaire 120 Hz (`src/core/physics.ts`)**
-  - Rame InterCity européenne de 222 t (locomotive électrique Bo'Bo' de 6,4 MW + 3 voitures panoramiques).
-  - Résistance à l'avancement de Davis, effort de gravité en rampe (`+2,8 %`) et pente (`-2,6 %`), résistance en courbe, adhérence roue-rail & patinage avec récupération au `SABLE`, freinage rhéostatique / récupératif (suivi kWh), et frein pneumatique indirect Westinghouse (Réservoir Principal, propagation `CG`, remplissage `CF`, compresseur cyclique).
-- **Signalisation, trafic IA & débriefing (`src/core/signaling.ts`)**
-  - Signaux lumineux 3D dynamiques (Vert / Jaune / Rouge), avertissements `KVB / SIGNAL` avec acquittement, freinage d'urgence automatique sur franchissement carré, pancartes Siffler `S`, passages à niveau animés, train IA croiseur à effet Doppler, et rapport final noté sur 1 000 pts avec courbe SVG vitesse/distance.
-- **Audio procédural Web Audio (`src/audio/soundEngine.ts`)**
-  - Synthèse temps réel sans fichiers audio externes : onduleur de traction triphasé à paliers mélodiques (type Taurus / EuroSprinter), roulement sur rail, résonance des ponts métalliques et tunnels, chocs de joints de rail, crissement de boudins en courbe, sifflet biton alpin, échappement pneumatique, compresseur et effet Doppler au croisement.
+  - Résistance à l'avancement de Davis, gravité en rampe/pente, résistance en courbe, adhérence roue-rail & patinage avec récupération au `SABLE`, freinage rhéostatique / récupératif (suivi kWh) et frein pneumatique indirect Westinghouse.
+- **Audio procédural Web Audio doux et immersif (`src/audio/soundEngine.ts`)**
+  - Synthèse temps réel sans fichiers audio externes : moteur de traction doux filtré passe-bas (sinus + harmonique quinte grave) et flux aérodynamique fluide au-delà de 200 km/h, profils **Alpin** et **Shinkansen** (klaxon mélodique et carillon de départ japonais), roulement sur rail, résonance des ponts/tunnels et effet Doppler au croisement.
 
 ## Commandes
 

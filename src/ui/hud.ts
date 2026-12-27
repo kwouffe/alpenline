@@ -74,7 +74,7 @@ export class SimHud {
   private profileCanvas!: HTMLCanvasElement;
   private profileCtx!: CanvasRenderingContext2D;
 
-  private readonly route: RouteData;
+  private route: RouteData;
   private readonly cb: HudCallbacks;
   private lastToastId = -1;
   private toastTimeout: number | null = null;
@@ -87,6 +87,11 @@ export class SimHud {
     this.root.innerHTML = this.buildMarkup();
     this.bindElements();
     this.applyLanguage();
+  }
+
+  setRoute(route: RouteData): void {
+    this.route = route;
+    this.profileWrapEl.title = route.region === 'japan' ? t().profileTitleJapan : t().profileTitle;
   }
 
   private buildMarkup(): string {
@@ -266,7 +271,7 @@ export class SimHud {
   applyLanguage(): void {
     const tr = t();
     this.nextStopLabelEl.textContent = tr.nextStop;
-    this.profileWrapEl.title = tr.profileTitle;
+    this.profileWrapEl.title = this.route.region === 'japan' ? tr.profileTitleJapan : tr.profileTitle;
     this.camKeyEl.textContent = tr.camLabel;
     this.lightKeyEl.textContent = tr.lightsLabel;
     this.wiperKeyEl.textContent = tr.wipersLabel;
@@ -293,6 +298,7 @@ export class SimHud {
     muted: boolean
   ): void {
     const tr = t();
+    const isJapan = this.route.region === 'japan';
 
     // 1. Station, Distance & Schedule Delta
     const targetSt = this.route.stations[sigState.targetStationIndex];
@@ -315,8 +321,8 @@ export class SimHud {
     const clockSec = scenario.startClockMinutes * 60 + sigState.elapsedSec;
     this.clockEl.textContent = formatClockTime(clockSec);
 
-    // 2. Speedometer Dial
-    const maxDial = 160;
+    // 2. Speedometer Dial (0–340 km/h for Shinkansen, 0–160 km/h for Alps)
+    const maxDial = isJapan ? 340 : 160;
     const arcLen = 236;
     const speedAbs = Math.max(0, Math.abs(physics.speedKmh));
     this.speedValueEl.textContent = String(Math.round(speedAbs));
@@ -335,9 +341,14 @@ export class SimHud {
     this.speedLimitBadgeEl.textContent = String(sigState.currentLimitKmh);
     this.speedLimitBadgeEl.classList.toggle('overspeed', sigState.overspeedKmh > 2.5);
 
-    if (sigState.nextSpeedChange && sigState.nextSpeedChange.distanceM < 1200) {
+    const speedWarnRange = isJapan ? 2600 : 1200;
+    if (sigState.nextSpeedChange && sigState.nextSpeedChange.distanceM < speedWarnRange) {
       const arrow = sigState.nextSpeedChange.limitKmh < sigState.currentLimitKmh ? '▼' : '▲';
-      this.nextLimitEl.textContent = `${arrow}${sigState.nextSpeedChange.limitKmh} · ${Math.round(sigState.nextSpeedChange.distanceM)}m`;
+      const dStr =
+        sigState.nextSpeedChange.distanceM >= 1000
+          ? `${(sigState.nextSpeedChange.distanceM / 1000).toFixed(1)}km`
+          : `${Math.round(sigState.nextSpeedChange.distanceM)}m`;
+      this.nextLimitEl.textContent = `${arrow}${sigState.nextSpeedChange.limitKmh} · ${dStr}`;
       this.nextLimitEl.classList.toggle('drop', sigState.nextSpeedChange.limitKmh < sigState.currentLimitKmh);
     } else {
       this.nextLimitEl.textContent = `${Math.round(physics.s / 10) / 100} km`;
@@ -347,7 +358,8 @@ export class SimHud {
     // 3. Tractive Effort, Grade & Warning Badges
     const te = Math.round(physics.tractiveEffortKn);
     this.effortValEl.textContent = `${te > 0 ? '+' : ''}${te} kN`;
-    const teRatio = Math.max(-1, Math.min(1, te / 280));
+    const teScale = isJapan ? 365 : 280;
+    const teRatio = Math.max(-1, Math.min(1, te / teScale));
     if (teRatio >= 0) {
       this.effortBarEl.style.left = '50%';
       this.effortBarEl.style.width = `${teRatio * 50}%`;
@@ -435,7 +447,7 @@ export class SimHud {
     this.muteBtnEl.textContent = muted ? tr.soundMuted : tr.soundOn;
     this.muteBtnEl.classList.toggle('muted', muted);
 
-    // 9. Draw live 2.2 km Track Elevation, Structures & Speed Profile Mini-Map
+    // 9. Draw live Track Elevation, Structures & Speed Profile Mini-Map
     this.drawTrackProfile(physics.s, sigState);
   }
 
@@ -449,7 +461,7 @@ export class SimHud {
     const h = this.profileCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    const lookaheadM = 2200;
+    const lookaheadM = this.route.region === 'japan' ? 4600 : 2200;
     const startSample = this.route.spline.sampleAt(currentS);
     const baseElev = startSample.elevationASL;
 

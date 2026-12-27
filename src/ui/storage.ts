@@ -1,4 +1,4 @@
-import type { QualityPreset, RunScoreSummary } from '../types.ts';
+import type { QualityPreset, RegionId, RunScoreSummary, TrainModelId } from '../types.ts';
 import type { Lang } from '../i18n.ts';
 
 export interface SavedScenarioBest {
@@ -13,6 +13,8 @@ export interface UserPreferences {
   volume: number;
   muted: boolean;
   showTips: boolean;
+  region: RegionId;
+  shinkansenId: TrainModelId;
 }
 
 const STORAGE_KEY = 'alpenline_save_v1';
@@ -28,6 +30,8 @@ const DEFAULT_PREFS: UserPreferences = {
   volume: 0.72,
   muted: false,
   showTips: true,
+  region: 'alpine',
+  shinkansenId: 'shinkansen_n700s',
 };
 
 function loadRaw(): PersistedData {

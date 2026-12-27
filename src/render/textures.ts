@@ -904,3 +904,204 @@ export function createSwissClockTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/**
+ * Procedural Shinkansen passenger car livery supporting all 6 Japanese high-speed models
+ * (N700S, E5 Hayabusa, E6 Komachi, Series 500, E7 Kagayaki, Series 0 Hikari).
+ */
+export function createShinkansenCoachTexture(model: {
+  code: string;
+  bodyColor: string;
+  upperColor: string;
+  stripeColor: string;
+  accentColor: string;
+  skirtColor: string;
+  noseStyle: string;
+}): { map: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture } {
+  const w = 1024;
+  const h = 256;
+  const { canvas, ctx } = makeCanvas(w, h);
+  const { canvas: eCanvas, ctx: eCtx } = makeCanvas(w, h);
+
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, w, h);
+
+  // Main carbody shell
+  ctx.fillStyle = model.bodyColor;
+  ctx.fillRect(0, 0, w, h);
+
+  // Upper roof/cantrail band specific to each Shinkansen series!
+  if (model.noseStyle === 'duckbill_e5' || model.noseStyle === 'sleek_e6' || model.noseStyle === 'one_motion_e7') {
+    ctx.fillStyle = model.upperColor;
+    ctx.fillRect(0, 0, w, 92);
+    // Signature waist stripe (Hayate pink / Akita silver / Hokuriku copper-gold)
+    ctx.fillStyle = model.stripeColor;
+    ctx.fillRect(0, 92, w, 16);
+    ctx.fillStyle = model.accentColor;
+    ctx.fillRect(0, 108, w, 5);
+  } else if (model.noseStyle === 'needle_500') {
+    ctx.fillStyle = model.upperColor;
+    ctx.fillRect(0, 0, w, 72);
+    ctx.fillStyle = model.stripeColor;
+    ctx.fillRect(0, 128, w, 24);
+    ctx.fillStyle = model.accentColor;
+    ctx.fillRect(0, 152, w, 8);
+  } else if (model.noseStyle === 'bullet_0') {
+    // Classic 1964 Tokaido broad blue window band + lower pin-stripe
+    ctx.fillStyle = model.stripeColor;
+    ctx.fillRect(0, 74, w, 78);
+    ctx.fillStyle = model.stripeColor;
+    ctx.fillRect(0, 186, w, 14);
+  } else {
+    // N700S Supreme dual JR Central blue pinstripes below windows
+    ctx.fillStyle = model.stripeColor;
+    ctx.fillRect(0, 152, w, 14);
+    ctx.fillStyle = model.accentColor;
+    ctx.fillRect(0, 172, w, 7);
+  }
+
+  // Smooth aerodynamic underbody skirt
+  ctx.fillStyle = model.skirtColor;
+  ctx.fillRect(0, 212, w, 44);
+  ctx.fillStyle = 'rgba(0,0,0,0.16)';
+  ctx.fillRect(0, 210, w, 3);
+
+  // Authentic compact Shinkansen pressure-sealed passenger windows (14 sleek rounded windows!)
+  const winCount = 14;
+  const startX = 94;
+  const spanW = w - startX * 2;
+  const step = spanW / winCount;
+
+  for (let i = 0; i < winCount; i++) {
+    const wx = startX + i * step + 7;
+    const ww = step - 14;
+    const wy = 96;
+    const wh = 44;
+
+    const wg = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+    wg.addColorStop(0, '#364d66');
+    wg.addColorStop(0.5, '#131d29');
+    wg.addColorStop(1, '#223142');
+    ctx.fillStyle = wg;
+    ctx.beginPath();
+    ctx.roundRect(wx, wy, ww, wh, 6);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(200,215,230,0.55)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Warm crisp cabin glow at night / inside Hakone tunnel
+    const eg = eCtx.createLinearGradient(wx, wy, wx, wy + wh);
+    eg.addColorStop(0, '#fff2d1');
+    eg.addColorStop(1, '#e8b668');
+    eCtx.fillStyle = eg;
+    eCtx.beginPath();
+    eCtx.roundRect(wx + 2, wy + 2, ww - 4, wh - 4, 4);
+    eCtx.fill();
+  }
+
+  // Flush plug passenger doors at both ends
+  for (const dx of [24, w - 72]) {
+    ctx.strokeStyle = 'rgba(30,40,55,0.45)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(dx, 56, 48, 154);
+    ctx.fillStyle = '#1b2836';
+    ctx.fillRect(dx + 12, 96, 24, 46);
+    eCtx.fillStyle = '#f0c47a';
+    eCtx.fillRect(dx + 14, 98, 20, 42);
+  }
+
+  // Series emblem
+  ctx.fillStyle = model.noseStyle === 'needle_500' ? '#ffffff' : '#183254';
+  ctx.font = '700 18px "Space Grotesk", sans-serif';
+  ctx.fillText(`SHINKANSEN  ${model.code}`, 104, 198);
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  const emissiveMap = new THREE.CanvasTexture(eCanvas);
+  emissiveMap.colorSpace = THREE.SRGBColorSpace;
+  return { map, emissiveMap };
+}
+
+/**
+ * Authentic JR Shinkansen bilingual white station signboard (Kanji + Romaji + JR emerald/blue stripe).
+ */
+export function createJRStationSignTexture(
+  name: string,
+  jpName: string,
+  elevASL: number,
+  elevUnit: string
+): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(512, 128);
+  ctx.fillStyle = '#f4f6f8';
+  ctx.fillRect(0, 0, 512, 128);
+
+  ctx.strokeStyle = '#1b2735';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(6, 6, 500, 116);
+
+  // Iconic JR Tokaido/Shinkansen horizontal color bar
+  ctx.fillStyle = '#1357a6';
+  ctx.fillRect(10, 74, 492, 12);
+  ctx.fillStyle = '#0d8a55';
+  ctx.fillRect(10, 86, 492, 6);
+
+  ctx.fillStyle = '#111821';
+  ctx.font = '700 38px "Inter", "Space Grotesk", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`${jpName}   ${name}`, 256, 42);
+
+  ctx.fillStyle = '#33465c';
+  ctx.font = '600 18px "JetBrains Mono", monospace';
+  ctx.fillText(`TOKAIDO–FUJI SHINKANSEN · ${elevASL} ${elevUnit}`, 256, 108);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Modern Japanese urban residential/office facade for Tokaido corridor towns (Yokohama, Odawara, Shizuoka).
+ */
+export function createJapaneseBuildingTexture(): {
+  map: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture;
+} {
+  const w = 256;
+  const h = 512;
+  const { canvas, ctx } = makeCanvas(w, h);
+  const { canvas: eCanvas, ctx: eCtx } = makeCanvas(w, h);
+  const rand = mulberry32(7723);
+
+  ctx.fillStyle = '#cfd5dc';
+  ctx.fillRect(0, 0, w, h);
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, w, h);
+
+  // Subtle ceramic tile grid typical of Japanese mid-rise buildings
+  for (let y = 0; y < h; y += 64) {
+    ctx.fillStyle = '#adb6c0';
+    ctx.fillRect(0, y, w, 6);
+    for (let x = 16; x < w - 24; x += 56) {
+      const lit = rand() > 0.42;
+      ctx.fillStyle = '#243445';
+      ctx.fillRect(x, y + 14, 40, 38);
+      ctx.strokeStyle = '#e4e9ee';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x, y + 14, 40, 38);
+      if (lit) {
+        eCtx.fillStyle = rand() > 0.3 ? '#ffe7b3' : '#b8dcff';
+        eCtx.fillRect(x + 2, y + 16, 36, 34);
+      }
+    }
+  }
+
+  return {
+    map: configureTexture(new THREE.CanvasTexture(canvas), 1, 1, true),
+    emissiveMap: configureTexture(new THREE.CanvasTexture(eCanvas), 1, 1, true),
+  };
+}
+
+

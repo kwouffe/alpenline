@@ -5,6 +5,8 @@ import { getStationName, t } from '../i18n.ts';
 import {
   createAlpineTerrainTexture,
   createChaletFacadeTexture,
+  createJapaneseBuildingTexture,
+  createJRStationSignTexture,
   createLightGlowSpriteTexture,
   createPlatformTexture,
   createRailwayMarkerTexture,
@@ -328,10 +330,71 @@ function createGableRoofGeo(width: number, height: number, depth: number): THREE
   return geo;
 }
 
+/**
+ * Iconic Mount Fuji (3,776 m) sculpted concave volcanic cone with crater rim and serrated snow cap!
+ */
+function createMountFujiGeometry(): THREE.BufferGeometry {
+  const radialSegs = 40;
+  const heightSegs = 18;
+  const geo = new THREE.CylinderGeometry(0.11, 1.0, 1.0, radialSegs, heightSegs, true);
+  const pos = geo.getAttribute('position');
+  const colors = new Float32Array(pos.count * 3);
+
+  const cBase = new THREE.Color('#2c3a45');
+  const cMid = new THREE.Color('#3b4859');
+  const cSnow = new THREE.Color('#f4f8fc');
+  const tmp = new THREE.Color();
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i); // -0.5 .. +0.5
+    const z = pos.getZ(i);
+    const h = y + 0.5; // 0 (base) -> 1 (crater rim)
+    const ang = Math.atan2(z, x);
+    const origR = Math.hypot(x, z);
+
+    // Classic graceful concave Japanese stratovolcano silhouette
+    const targetR = 0.1 + 0.9 * Math.pow(1 - h, 1.65);
+    const scale = origR > 0.001 ? targetR / origR : 1;
+    const ripple = 1 + 0.025 * Math.sin(ang * 9.0) * (1 - h);
+    pos.setXYZ(i, x * scale * ripple, y, z * scale * ripple);
+
+    // Serrated snowline clinging naturally down radial volcanic gullies
+    const snowEdge = 0.56 + 0.09 * Math.sin(ang * 11.0) + 0.05 * Math.cos(ang * 19.0);
+    const snowMix = smoothstep(snowEdge - 0.05, snowEdge + 0.06, h);
+    tmp.copy(cBase).lerp(cMid, h);
+    tmp.lerp(cSnow, snowMix);
+    colors[i * 3] = tmp.r;
+    colors[i * 3 + 1] = tmp.g;
+    colors[i * 3 + 2] = tmp.b;
+  }
+
+  geo.computeVertexNormals();
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geo;
+}
+
+/** Soft billowing Sakura cherry-blossom tree crown */
+function createSakuraCanopyGeo(): THREE.BufferGeometry {
+  const geo = new THREE.IcosahedronGeometry(2.6, 1);
+  const pos = geo.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const n = 0.85 + hash2(i, 4.4) * 0.3;
+    pos.setXYZ(i, x * n * 1.15, y * n * 0.78, z * n * 1.15);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
 export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): BuiltWorld {
   const root = new THREE.Group();
+  const isJapan = route.region === 'japan';
   const isSnow = weather === 'snow';
   const isWet = weather === 'rain';
+  const trackStep = isJapan ? 12 : 6;
 
   const signals = new Map<string, SignalVisual>();
   const crossings: CrossingVisual[] = [];
@@ -386,7 +449,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     { lat: 2.08, up: -0.36, u: 1.0 },
   ];
   for (const offset of [0, route.adjacentTrackOffset]) {
-    const bedGeo = buildExtrudedRibbon(route, 0, route.spline.totalLength, 6, trackProfile, 1 / 2.4, offset, true);
+    const bedGeo = buildExtrudedRibbon(route, 0, route.spline.totalLength, trackStep, trackProfile, 1 / 2.4, offset, true);
     const bedMesh = new THREE.Mesh(bedGeo, ballastMat);
     bedMesh.receiveShadow = true;
     root.add(bedMesh);
@@ -394,20 +457,54 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   }
 
   const gravelMat = new THREE.MeshStandardMaterial({
-    color: isSnow ? '#9ea8b2' : '#56534e',
+    color: isJapan ? '#9ca4ad' : isSnow ? '#9ea8b2' : '#56534e',
     bumpMap: terrainDetail.bumpMap,
-    bumpScale: 0.18,
-    roughness: isWet ? 0.5 : 0.95,
+    bumpScale: 0.14,
+    roughness: isWet ? 0.5 : 0.92,
   });
   const centerProfile = [
     { lat: -2.7, up: -0.18, u: 0 },
     { lat: -1.5, up: -0.18, u: 1 },
   ];
-  const centerGeo = buildExtrudedRibbon(route, 0, route.spline.totalLength, 10, centerProfile, 0.2, 0, true);
+  const centerGeo = buildExtrudedRibbon(route, 0, route.spline.totalLength, trackStep * 2, centerProfile, 0.2, 0, true);
   const centerMesh = new THREE.Mesh(centerGeo, gravelMat);
   centerMesh.receiveShadow = true;
   root.add(centerMesh);
   disposables.push(centerGeo, gravelMat);
+
+  // Shinkansen signature prestressed concrete acoustic parapet walls along elevated viaduct!
+  if (isJapan) {
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: '#cfd5dc',
+      roughness: 0.85,
+    });
+    const leftBarrier = [
+      { lat: -6.65, up: -0.5, u: 0 },
+      { lat: -6.65, up: 1.25, u: 0.5 },
+      { lat: -6.32, up: 1.25, u: 0.7 },
+      { lat: -6.32, up: -0.35, u: 1 },
+    ];
+    const rightBarrier = [
+      { lat: 2.02, up: -0.35, u: 0 },
+      { lat: 2.02, up: 1.25, u: 0.3 },
+      { lat: 2.35, up: 1.25, u: 0.5 },
+      { lat: 2.35, up: -0.5, u: 1 },
+    ];
+    // Build barriers only in open stretches between stations & tunnels
+    const openSpans: Array<[number, number]> = [
+      [560, 7480],
+      [7960, 11820],
+      [13980, 15880],
+      [16360, 23300],
+    ];
+    for (const [a, b] of openSpans) {
+      const gL = buildExtrudedRibbon(route, a, b, 18, leftBarrier, 0.08, 0, false);
+      const gR = buildExtrudedRibbon(route, a, b, 18, rightBarrier, 0.08, 0, false);
+      root.add(new THREE.Mesh(gL, wallMat), new THREE.Mesh(gR, wallMat));
+      disposables.push(gL, gR);
+    }
+    disposables.push(wallMat);
+  }
 
   // 4 Gleaming Steel Rails catching our PMREM sky IBL reflections!
   const railMat = new THREE.MeshStandardMaterial({
@@ -432,7 +529,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
         route,
         0,
         route.spline.totalLength,
-        6,
+        trackStep,
         railProfile,
         0.5,
         trackOff + railSide,
@@ -546,7 +643,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   const lateralProfile = [
     -340, -235, -155, -96, -54, -28, -14, -7.2, 2.9, 11, 24, 50, 92, 155, 235, 340,
   ];
-  const terrainStep = 18;
+  const terrainStep = isJapan ? 34 : 18;
   const sMin = -120;
   const sMax = route.spline.totalLength + 200;
   const rows = Math.ceil((sMax - sMin) / terrainStep) + 1;
@@ -773,40 +870,95 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   const peakBuckets: THREE.Matrix4[][] = [[], [], []];
   const dummy = new THREE.Object3D();
 
-  for (let i = 0; i < 54; i++) {
-    const s = (i / 53) * (route.spline.totalLength + 1100) - 350;
-    const sp = route.spline.sampleAt(Math.max(0, Math.min(route.spline.totalLength, s)));
-    const rx = Math.cos(sp.heading);
-    const rz = Math.sin(sp.heading);
-    const side = i % 2 === 0 ? -1 : 1;
-    const dist = 420 + hash2(i, 7.1) * 480;
-    const height = 270 + hash2(i, 3.3) * 340;
-    const radius = 210 + hash2(i, 9.4) * 230;
-
-    dummy.position.set(sp.x + rx * side * dist, sp.y + height * 0.34 - 50, sp.z + rz * side * dist);
-    dummy.rotation.set(0, hash2(i, 1.9) * Math.PI * 2, 0);
-    dummy.scale.set(radius, height, radius * (0.72 + hash2(i, 5.2) * 0.55));
-    dummy.updateMatrix();
-    peakBuckets[i % 3].push(dummy.matrix.clone());
-  }
-
-  // Grand Alpine skyline across Seeblick Lake
-  const endSp = route.spline.sampleAt(route.spline.totalLength);
-  for (let k = -3; k <= 3; k++) {
-    const rx = Math.cos(endSp.heading);
-    const rz = Math.sin(endSp.heading);
-    dummy.position.set(
-      endSp.x + endSp.tx * (840 + Math.abs(k) * 130) + rx * k * 290,
-      endSp.y + 165,
-      endSp.z + endSp.tz * (840 + Math.abs(k) * 130) + rz * k * 290
+  if (isJapan) {
+    // Iconic Mount Fuji (3,776 m) towering majestically on the right horizon across the Tokaido–Fuji plain!
+    const fujiGeo = createMountFujiGeometry();
+    const fujiMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.9,
+      metalness: 0.02,
+    });
+    const fujiSp = route.spline.sampleAt(16100);
+    const frx = Math.cos(fujiSp.heading);
+    const frz = Math.sin(fujiSp.heading);
+    const fujiMesh = new THREE.Mesh(fujiGeo, fujiMat);
+    fujiMesh.scale.set(1620, 820, 1620);
+    fujiMesh.position.set(
+      fujiSp.x + frx * 1720,
+      fujiSp.y + 350,
+      fujiSp.z + frz * 1720
     );
-    dummy.rotation.set(0, k * 1.15, 0);
-    dummy.scale.set(290, 440 - Math.abs(k) * 30, 260);
-    dummy.updateMatrix();
-    peakBuckets[Math.abs(k) % 3].push(dummy.matrix.clone());
+    root.add(fujiMesh);
+    disposables.push(fujiGeo, fujiMat);
+
+    // Secondary Mount Fuji silhouette visible earlier from Shin-Yokohama / Odawara far horizon
+    const fujiTitleSp = route.spline.sampleAt(2900);
+    const trx = Math.cos(fujiTitleSp.heading);
+    const trz = Math.sin(fujiTitleSp.heading);
+    const fujiHorizon = new THREE.Mesh(fujiGeo, fujiMat);
+    fujiHorizon.scale.set(1480, 740, 1480);
+    fujiHorizon.position.set(
+      fujiTitleSp.x + trx * 1780 + fujiTitleSp.tx * 750,
+      fujiTitleSp.y + 320,
+      fujiTitleSp.z + trz * 1780 + fujiTitleSp.tz * 750
+    );
+    root.add(fujiHorizon);
+
+    // Gentle green Hakone / Izu coastal ridges on flanks
+    for (let i = 0; i < 36; i++) {
+      const s = (i / 35) * route.spline.totalLength;
+      const sp = route.spline.sampleAt(s);
+      const rx = Math.cos(sp.heading);
+      const rz = Math.sin(sp.heading);
+      const side = i % 2 === 0 ? 1 : -1;
+      // Keep Pacific Sagami Bay ocean side open around Odawara (s 4500..10000, left)
+      if (side < 0 && s > 4500 && s < 10200) continue;
+      const dist = 480 + hash2(i, 7.1) * 440;
+      const height = 160 + hash2(i, 3.3) * 210;
+      const radius = 240 + hash2(i, 9.4) * 220;
+      dummy.position.set(sp.x + rx * side * dist, sp.y + height * 0.25 - 40, sp.z + rz * side * dist);
+      dummy.rotation.set(0, hash2(i, 1.9) * Math.PI * 2, 0);
+      dummy.scale.set(radius, height, radius * 0.85);
+      dummy.updateMatrix();
+      peakBuckets[i % 3].push(dummy.matrix.clone());
+    }
+  } else {
+    for (let i = 0; i < 54; i++) {
+      const s = (i / 53) * (route.spline.totalLength + 1100) - 350;
+      const sp = route.spline.sampleAt(Math.max(0, Math.min(route.spline.totalLength, s)));
+      const rx = Math.cos(sp.heading);
+      const rz = Math.sin(sp.heading);
+      const side = i % 2 === 0 ? -1 : 1;
+      const dist = 420 + hash2(i, 7.1) * 480;
+      const height = 270 + hash2(i, 3.3) * 340;
+      const radius = 210 + hash2(i, 9.4) * 230;
+
+      dummy.position.set(sp.x + rx * side * dist, sp.y + height * 0.34 - 50, sp.z + rz * side * dist);
+      dummy.rotation.set(0, hash2(i, 1.9) * Math.PI * 2, 0);
+      dummy.scale.set(radius, height, radius * (0.72 + hash2(i, 5.2) * 0.55));
+      dummy.updateMatrix();
+      peakBuckets[i % 3].push(dummy.matrix.clone());
+    }
+
+    // Grand Alpine skyline across Seeblick Lake
+    const endSp = route.spline.sampleAt(route.spline.totalLength);
+    for (let k = -3; k <= 3; k++) {
+      const rx = Math.cos(endSp.heading);
+      const rz = Math.sin(endSp.heading);
+      dummy.position.set(
+        endSp.x + endSp.tx * (840 + Math.abs(k) * 130) + rx * k * 290,
+        endSp.y + 165,
+        endSp.z + endSp.tz * (840 + Math.abs(k) * 130) + rz * k * 290
+      );
+      dummy.rotation.set(0, k * 1.15, 0);
+      dummy.scale.set(290, 440 - Math.abs(k) * 30, 260);
+      dummy.updateMatrix();
+      peakBuckets[Math.abs(k) % 3].push(dummy.matrix.clone());
+    }
   }
 
   for (let b = 0; b < 3; b++) {
+    if (peakBuckets[b].length === 0) continue;
     const inst = new THREE.InstancedMesh(peakGeos[b], peakMat, peakBuckets[b].length);
     peakBuckets[b].forEach((m, i) => inst.setMatrixAt(i, m));
     inst.instanceMatrix.needsUpdate = true;
@@ -814,38 +966,67 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   }
 
   // =========================================================================
-  // 5. ANIMATED GLSL GLACIAL RIVER & ALPINE LAKE
+  // 5. ANIMATED GLSL WATER (ALPINE RIVERS & LAKE / JAPAN SAGAMI BAY & RIVERS)
   // =========================================================================
   const waterMat = createAlpineWaterMaterial(weather);
   waterMaterials.push(waterMat);
   disposables.push(waterMat);
 
-  for (const riverSpec of [
-    { s: 1340, drop: 18, w: 680, l: 175 },
-    { s: 2800, drop: 38, w: 540, l: 120 },
-    { s: 8490, drop: 35, w: 480, l: 110 },
-  ]) {
-    const sp = route.spline.sampleAt(riverSpec.s);
-    const wGeo = new THREE.PlaneGeometry(riverSpec.w, riverSpec.l, 1, 1);
-    const wMesh = new THREE.Mesh(wGeo, waterMat);
-    wMesh.rotation.x = -Math.PI / 2;
-    wMesh.rotation.z = -sp.heading;
-    wMesh.position.set(sp.x, sp.y - riverSpec.drop, sp.z);
-    root.add(wMesh);
-    disposables.push(wGeo);
-  }
+  if (isJapan) {
+    // Sagami & Fujikawa rivers beneath the Shinkansen steel truss bridges
+    for (const rSpec of [
+      { s: 5360, drop: 14, w: 900, l: 420 },
+      { s: 18500, drop: 16, w: 980, l: 560 },
+    ]) {
+      const sp = route.spline.sampleAt(rSpec.s);
+      const wGeo = new THREE.PlaneGeometry(rSpec.w, rSpec.l, 1, 1);
+      const wMesh = new THREE.Mesh(wGeo, waterMat);
+      wMesh.rotation.x = -Math.PI / 2;
+      wMesh.rotation.z = -sp.heading;
+      wMesh.position.set(sp.x, sp.y - rSpec.drop, sp.z);
+      root.add(wMesh);
+      disposables.push(wGeo);
+    }
+    // Sparkling Pacific Ocean (Sagami Bay) stretching on the left side near Odawara!
+    const baySp = route.spline.sampleAt(7500);
+    const bayGeo = new THREE.PlaneGeometry(2400, 4600, 1, 1);
+    const bayMesh = new THREE.Mesh(bayGeo, waterMat);
+    bayMesh.rotation.x = -Math.PI / 2;
+    bayMesh.position.set(
+      baySp.x - Math.cos(baySp.heading) * 1250,
+      baySp.y - 16,
+      baySp.z - Math.sin(baySp.heading) * 1250
+    );
+    root.add(bayMesh);
+    disposables.push(bayGeo);
+  } else {
+    for (const riverSpec of [
+      { s: 1340, drop: 18, w: 680, l: 175 },
+      { s: 2800, drop: 38, w: 540, l: 120 },
+      { s: 8490, drop: 35, w: 480, l: 110 },
+    ]) {
+      const sp = route.spline.sampleAt(riverSpec.s);
+      const wGeo = new THREE.PlaneGeometry(riverSpec.w, riverSpec.l, 1, 1);
+      const wMesh = new THREE.Mesh(wGeo, waterMat);
+      wMesh.rotation.x = -Math.PI / 2;
+      wMesh.rotation.z = -sp.heading;
+      wMesh.position.set(sp.x, sp.y - riverSpec.drop, sp.z);
+      root.add(wMesh);
+      disposables.push(wGeo);
+    }
 
-  const lakeSp = route.spline.sampleAt(10980);
-  const lakeGeo = new THREE.PlaneGeometry(1500, 1700, 1, 1);
-  const lakeMesh = new THREE.Mesh(lakeGeo, waterMat);
-  lakeMesh.rotation.x = -Math.PI / 2;
-  lakeMesh.position.set(
-    lakeSp.x + lakeSp.tx * 520 + Math.cos(lakeSp.heading) * 320,
-    lakeSp.y - 6.5,
-    lakeSp.z + lakeSp.tz * 520 + Math.sin(lakeSp.heading) * 320
-  );
-  root.add(lakeMesh);
-  disposables.push(lakeGeo);
+    const lakeSp = route.spline.sampleAt(10980);
+    const lakeGeo = new THREE.PlaneGeometry(1500, 1700, 1, 1);
+    const lakeMesh = new THREE.Mesh(lakeGeo, waterMat);
+    lakeMesh.rotation.x = -Math.PI / 2;
+    lakeMesh.position.set(
+      lakeSp.x + lakeSp.tx * 520 + Math.cos(lakeSp.heading) * 320,
+      lakeSp.y - 6.5,
+      lakeSp.z + lakeSp.tz * 520 + Math.sin(lakeSp.heading) * 320
+    );
+    root.add(lakeMesh);
+    disposables.push(lakeGeo);
+  }
 
   // =========================================================================
   // 6. SIGNATURE ENGINEERING STRUCTURES (BRIDGE, ARCHED VIADUCTS, SNOWSHED, TUNNEL)
@@ -951,7 +1132,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
 
     const canopySpanStart = st.sStart + 22;
     const canopySpanEnd = st.sEnd - 22;
-    if (st.style === 'terminus_canopy' || st.style === 'lake_terminal') {
+    if (st.style === 'terminus_canopy' || st.style === 'lake_terminal' || st.style === 'shinkansen_hub') {
       const archProfile = [
         { lat: -8.6, up: 0.8, u: 0 },
         { lat: -8.2, up: 6.8, u: 0.15 },
@@ -961,11 +1142,11 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
         { lat: 7.6, up: 6.8, u: 0.85 },
         { lat: 8.0, up: 0.8, u: 1.0 },
       ];
-      const roofGeo = buildExtrudedRibbon(route, canopySpanStart, canopySpanEnd, 10, archProfile, 0.05, 0, false);
+      const roofGeo = buildExtrudedRibbon(route, canopySpanStart, canopySpanEnd, 14, archProfile, 0.05, 0, false);
       root.add(new THREE.Mesh(roofGeo, glassCanopyMat));
       disposables.push(roofGeo);
 
-      for (let s = canopySpanStart; s <= canopySpanEnd; s += 26) {
+      for (let s = canopySpanStart; s <= canopySpanEnd; s += 32) {
         const sp = route.spline.sampleAt(s);
         const rx = Math.cos(sp.heading);
         const rz = Math.sin(sp.heading);
@@ -976,6 +1157,28 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
           root.add(col);
           disposables.push(col.geometry);
         }
+      }
+
+      // Shinkansen sleek platform safety half-height gate rail along platform edge
+      if (st.style === 'shinkansen_hub') {
+        const gateGeo = buildExtrudedRibbon(
+          route,
+          st.sStart + 10,
+          st.sEnd - 10,
+          14,
+          [
+            { lat: 1.9, up: 0.88, u: 0 },
+            { lat: 1.9, up: 2.05, u: 0.5 },
+            { lat: 2.04, up: 2.05, u: 0.7 },
+            { lat: 2.04, up: 0.88, u: 1 },
+          ],
+          0.1,
+          0,
+          false
+        );
+        const gateMat = new THREE.MeshStandardMaterial({ color: '#e4eaf0', roughness: 0.35, metalness: 0.4 });
+        root.add(new THREE.Mesh(gateGeo, gateMat));
+        disposables.push(gateGeo, gateMat);
       }
     } else if (st.style === 'alpine_chalet') {
       const sp = route.spline.sampleAt(st.sCenter);
@@ -990,8 +1193,11 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
       disposables.push(roofGeo);
     }
 
-    // Station Nameplates (localized)
-    const signTex = createStationSignTexture(getStationName(st), st.elevationASL, t().elevationUnit3D);
+    // Station Nameplates (JR bilingual Kanji+Romaji in Japan, Swiss blue enameled in Alps)
+    const signTex =
+      isJapan && st.jpName
+        ? createJRStationSignTexture(getStationName(st), st.jpName, st.elevationASL, t().elevationUnit3D)
+        : createStationSignTexture(getStationName(st), st.elevationASL, t().elevationUnit3D);
     const signMat = new THREE.MeshStandardMaterial({
       map: signTex,
       emissiveMap: signTex,
@@ -1432,87 +1638,239 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   boulderInst.instanceMatrix.needsUpdate = true;
   root.add(boulderInst);
 
-  // Authentic Textured Swiss Alpine Chalets with Overhanging Gable Roofs & Stone Foundations
-  const chaletWallMat = new THREE.MeshStandardMaterial({
-    map: chaletTex.map,
-    bumpMap: chaletTex.bumpMap,
-    bumpScale: 0.14,
-    emissiveMap: chaletTex.emissiveMap,
-    emissive: new THREE.Color('#ffbe63'),
-    emissiveIntensity: weather === 'night' ? 1.8 : 0.14,
-    roughness: 0.84,
-  });
-  const chaletBaseMat = new THREE.MeshStandardMaterial({
-    map: stoneTex.map,
-    bumpMap: stoneTex.bumpMap,
-    bumpScale: 0.15,
-    color: '#8f9399',
-    roughness: 0.92,
-  });
-  const chaletRoofMat = new THREE.MeshStandardMaterial({
-    map: chaletRoofTex,
-    roughness: 0.78,
-  });
-  nightEmissiveMaterials.push(chaletWallMat);
+  if (isJapan) {
+    // 1. Billowing Pink Sakura Cherry Blossom Groves along Japanese hills & stations!
+    const sakuraGeo = createSakuraCanopyGeo();
+    const sakuraMat = new THREE.MeshStandardMaterial({
+      color: isSnow ? '#f0d8e0' : '#f7b9ce',
+      roughness: 0.84,
+    });
+    const sakTrunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 3.0, 5);
+    disposables.push(sakuraGeo, sakuraMat, sakTrunkGeo);
 
-  const wallGeo = new THREE.BoxGeometry(7.2, 5.2, 6.6);
-  const baseGeo = new THREE.BoxGeometry(7.35, 7.8, 6.75);
-  const roofGeo = createGableRoofGeo(9.2, 2.8, 8.2);
-  disposables.push(chaletWallMat, chaletBaseMat, chaletRoofMat, wallGeo, baseGeo, roofGeo);
-
-  const villageZones = [
-    { sCenter: 320, span: 480, count: 20 },
-    { sCenter: 2050, span: 460, count: 16 },
-    { sCenter: 6820, span: 280, count: 8 },
-    { sCenter: 10650, span: 550, count: 18 },
-  ];
-  const chaletWallMats: THREE.Matrix4[] = [];
-  const chaletBaseMats: THREE.Matrix4[] = [];
-  const chaletRoofMats: THREE.Matrix4[] = [];
-
-  for (const vz of villageZones) {
-    for (let i = 0; i < vz.count; i++) {
-      const s = Math.max(40, Math.min(route.spline.totalLength - 40, vz.sCenter + (hash2(i, vz.sCenter) - 0.5) * vz.span));
+    const sakTrunks: THREE.Matrix4[] = [];
+    const sakCrowns: THREE.Matrix4[] = [];
+    const sakColors: THREE.Color[] = [];
+    for (let i = 0; i < 520; i++) {
+      const s = hash2(i * 1.9, 6.3) * (route.spline.totalLength - 300) + 150;
       const sp = route.spline.sampleAt(s);
-      const side = i % 2 === 0 ? -1 : 1;
-      const actualSide = s > 10300 ? -1 : side;
-      const lat = actualSide * (24 + hash2(vz.sCenter, i * 2.1) * 75);
+      const { kind } = route.getStructureAt(s);
+      if (kind === 'tunnel') continue;
+      const side = hash2(i, 3.7) > 0.5 ? 1 : -1;
+      if (side < 0 && s > 4800 && s < 10000) continue; // Sagami ocean bay
+      const lat = side * (16 + Math.pow(hash2(i, 9.2), 1.35) * 145);
       const rx = Math.cos(sp.heading);
       const rz = Math.sin(sp.heading);
       const wx = sp.x + rx * lat;
       const wz = sp.z + rz * lat;
       const wy = evalTerrainHeight(s, lat, wx, wz, sp.y);
-      const sc = 0.78 + hash2(i, 7.7) * 0.44;
-      const ry = -sp.heading + (hash2(i, 3.1) - 0.5) * 0.5;
+      const sc = 0.78 + hash2(i, 4.9) * 0.78;
 
-      dummy.position.set(wx, wy - 3.6 * sc, wz);
-      dummy.rotation.set(0, ry, 0);
+      dummy.rotation.set(0, hash2(i, 1.5) * Math.PI * 2, 0);
       dummy.scale.set(sc, sc, sc);
+      dummy.position.set(wx, wy + 1.4 * sc, wz);
       dummy.updateMatrix();
-      chaletBaseMats.push(dummy.matrix.clone());
+      sakTrunks.push(dummy.matrix.clone());
 
-      dummy.position.set(wx, wy + 2.55 * sc, wz);
+      dummy.position.set(wx, wy + 3.8 * sc, wz);
       dummy.updateMatrix();
-      chaletWallMats.push(dummy.matrix.clone());
-
-      dummy.position.set(wx, wy + 5.1 * sc, wz);
-      dummy.updateMatrix();
-      chaletRoofMats.push(dummy.matrix.clone());
+      sakCrowns.push(dummy.matrix.clone());
+      const pinkTint = 0.92 + hash2(i, 8.3) * 0.14;
+      sakColors.push(new THREE.Color(pinkTint, pinkTint * 0.94, pinkTint * 0.97));
     }
-  }
+    const sakTrunkInst = new THREE.InstancedMesh(sakTrunkGeo, trunkMat, sakTrunks.length);
+    const sakCrownInst = new THREE.InstancedMesh(sakuraGeo, sakuraMat, sakCrowns.length);
+    for (let i = 0; i < sakTrunks.length; i++) {
+      sakTrunkInst.setMatrixAt(i, sakTrunks[i]);
+      sakCrownInst.setMatrixAt(i, sakCrowns[i]);
+      sakCrownInst.setColorAt(i, sakColors[i]);
+    }
+    sakTrunkInst.instanceMatrix.needsUpdate = true;
+    sakCrownInst.instanceMatrix.needsUpdate = true;
+    if (sakCrownInst.instanceColor) sakCrownInst.instanceColor.needsUpdate = true;
+    root.add(sakTrunkInst, sakCrownInst);
 
-  const baseInst = new THREE.InstancedMesh(baseGeo, chaletBaseMat, chaletBaseMats.length);
-  const wallInst = new THREE.InstancedMesh(wallGeo, chaletWallMat, chaletWallMats.length);
-  const roofInst = new THREE.InstancedMesh(roofGeo, chaletRoofMat, chaletRoofMats.length);
-  for (let i = 0; i < chaletWallMats.length; i++) {
-    baseInst.setMatrixAt(i, chaletBaseMats[i]);
-    wallInst.setMatrixAt(i, chaletWallMats[i]);
-    roofInst.setMatrixAt(i, chaletRoofMats[i]);
+    // 2. Modern Japanese Mid-Rise Urban Skyline clustered around Shinkansen hubs
+    const jpTex = createJapaneseBuildingTexture();
+    const jpMat = new THREE.MeshStandardMaterial({
+      map: jpTex.map,
+      emissiveMap: jpTex.emissiveMap,
+      emissive: new THREE.Color('#ffdfb0'),
+      emissiveIntensity: weather === 'night' ? 1.85 : 0.15,
+      roughness: 0.72,
+    });
+    nightEmissiveMaterials.push(jpMat);
+    const bldgGeo = new THREE.BoxGeometry(10, 18, 10);
+    const bldgBaseGeo = new THREE.BoxGeometry(10.2, 14, 10.2);
+    const bldgBaseMat = new THREE.MeshStandardMaterial({
+      color: '#6e7680',
+      roughness: 0.9,
+    });
+    disposables.push(jpTex.map, jpTex.emissiveMap, jpMat, bldgGeo, bldgBaseGeo, bldgBaseMat);
+
+    const jpZones = [
+      { sCenter: 550, span: 1600, count: 44 },
+      { sCenter: 7750, span: 1400, count: 32 },
+      { sCenter: 16150, span: 1500, count: 30 },
+      { sCenter: 23100, span: 1800, count: 46 },
+    ];
+    const jpMats: THREE.Matrix4[] = [];
+    const jpBaseMats: THREE.Matrix4[] = [];
+    for (const jz of jpZones) {
+      for (let i = 0; i < jz.count; i++) {
+        const s = Math.max(80, Math.min(route.spline.totalLength - 80, jz.sCenter + (hash2(i, jz.sCenter) - 0.5) * jz.span));
+        const sp = route.spline.sampleAt(s);
+        const side = i % 2 === 0 ? 1 : -1;
+        if (side < 0 && s > 6000 && s < 9500) continue;
+        const lat = side * (26 + hash2(jz.sCenter, i * 2.4) * 140);
+        const rx = Math.cos(sp.heading);
+        const rz = Math.sin(sp.heading);
+        const wx = sp.x + rx * lat;
+        const wz = sp.z + rz * lat;
+        const wy = evalTerrainHeight(s, lat, wx, wz, sp.y);
+        const sx = 0.8 + hash2(i, 3.1) * 1.1;
+        const sy = 0.55 + hash2(i, 5.7) * 1.75;
+        const sz = 0.8 + hash2(i, 7.9) * 1.1;
+
+        dummy.position.set(wx, wy - 6.8, wz);
+        dummy.rotation.set(0, -sp.heading, 0);
+        dummy.scale.set(sx, 1, sz);
+        dummy.updateMatrix();
+        jpBaseMats.push(dummy.matrix.clone());
+
+        dummy.position.set(wx, wy + 7.0 * sy, wz);
+        dummy.rotation.set(0, -sp.heading, 0);
+        dummy.scale.set(sx, sy, sz);
+        dummy.updateMatrix();
+        jpMats.push(dummy.matrix.clone());
+      }
+    }
+    const jpBaseInst = new THREE.InstancedMesh(bldgBaseGeo, bldgBaseMat, jpBaseMats.length);
+    const jpInst = new THREE.InstancedMesh(bldgGeo, jpMat, jpMats.length);
+    jpBaseMats.forEach((m, i) => jpBaseInst.setMatrixAt(i, m));
+    jpMats.forEach((m, i) => jpInst.setMatrixAt(i, m));
+    jpBaseInst.instanceMatrix.needsUpdate = true;
+    jpInst.instanceMatrix.needsUpdate = true;
+    root.add(jpBaseInst, jpInst);
+
+    // 3. Vermilion Shinto Torii Gates overlooking scenic stretches along the Tokaido corridor!
+    const toriiMat = new THREE.MeshStandardMaterial({ color: '#d4291e', roughness: 0.48 });
+    const toriiCapMat = new THREE.MeshStandardMaterial({ color: '#1b1f24', roughness: 0.5 });
+    disposables.push(toriiMat, toriiCapMat);
+    for (const tSpec of [
+      { s: 3200, lat: 36 },
+      { s: 9600, lat: 42 },
+      { s: 15100, lat: 38 },
+      { s: 17300, lat: -40 },
+      { s: 20400, lat: 36 },
+    ]) {
+      const sp = route.spline.sampleAt(tSpec.s);
+      const rx = Math.cos(sp.heading);
+      const rz = Math.sin(sp.heading);
+      const wx = sp.x + rx * tSpec.lat;
+      const wz = sp.z + rz * tSpec.lat;
+      const wy = evalTerrainHeight(tSpec.s, tSpec.lat, wx, wz, sp.y);
+
+      const tg = new THREE.Group();
+      tg.position.set(wx, wy, wz);
+      tg.rotation.y = -sp.heading + Math.PI * 0.5;
+      const pL = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.38, 7.5, 8), toriiMat);
+      pL.position.set(-2.6, 3.6, 0);
+      const pR = pL.clone();
+      pR.position.x = 2.6;
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.65, 0.72), toriiMat);
+      lintel.position.set(0, 7.3, 0);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(9.1, 0.28, 0.85), toriiCapMat);
+      cap.position.set(0, 7.72, 0);
+      const tie = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.42, 0.42), toriiMat);
+      tie.position.set(0, 5.75, 0);
+      tg.add(pL, pR, lintel, cap, tie);
+      root.add(tg);
+      disposables.push(pL.geometry, lintel.geometry, cap.geometry, tie.geometry);
+    }
+  } else {
+    // Authentic Textured Swiss Alpine Chalets with Overhanging Gable Roofs & Stone Foundations
+    const chaletWallMat = new THREE.MeshStandardMaterial({
+      map: chaletTex.map,
+      bumpMap: chaletTex.bumpMap,
+      bumpScale: 0.14,
+      emissiveMap: chaletTex.emissiveMap,
+      emissive: new THREE.Color('#ffbe63'),
+      emissiveIntensity: weather === 'night' ? 1.8 : 0.14,
+      roughness: 0.84,
+    });
+    const chaletBaseMat = new THREE.MeshStandardMaterial({
+      map: stoneTex.map,
+      bumpMap: stoneTex.bumpMap,
+      bumpScale: 0.15,
+      color: '#8f9399',
+      roughness: 0.92,
+    });
+    const chaletRoofMat = new THREE.MeshStandardMaterial({
+      map: chaletRoofTex,
+      roughness: 0.78,
+    });
+    nightEmissiveMaterials.push(chaletWallMat);
+
+    const wallGeo = new THREE.BoxGeometry(7.2, 5.2, 6.6);
+    const baseGeo = new THREE.BoxGeometry(7.35, 7.8, 6.75);
+    const roofGeo = createGableRoofGeo(9.2, 2.8, 8.2);
+    disposables.push(chaletWallMat, chaletBaseMat, chaletRoofMat, wallGeo, baseGeo, roofGeo);
+
+    const villageZones = [
+      { sCenter: 320, span: 480, count: 20 },
+      { sCenter: 2050, span: 460, count: 16 },
+      { sCenter: 6820, span: 280, count: 8 },
+      { sCenter: 10650, span: 550, count: 18 },
+    ];
+    const chaletWallMats: THREE.Matrix4[] = [];
+    const chaletBaseMats: THREE.Matrix4[] = [];
+    const chaletRoofMats: THREE.Matrix4[] = [];
+
+    for (const vz of villageZones) {
+      for (let i = 0; i < vz.count; i++) {
+        const s = Math.max(40, Math.min(route.spline.totalLength - 40, vz.sCenter + (hash2(i, vz.sCenter) - 0.5) * vz.span));
+        const sp = route.spline.sampleAt(s);
+        const side = i % 2 === 0 ? -1 : 1;
+        const actualSide = s > 10300 ? -1 : side;
+        const lat = actualSide * (24 + hash2(vz.sCenter, i * 2.1) * 75);
+        const rx = Math.cos(sp.heading);
+        const rz = Math.sin(sp.heading);
+        const wx = sp.x + rx * lat;
+        const wz = sp.z + rz * lat;
+        const wy = evalTerrainHeight(s, lat, wx, wz, sp.y);
+        const sc = 0.78 + hash2(i, 7.7) * 0.44;
+        const ry = -sp.heading + (hash2(i, 3.1) - 0.5) * 0.5;
+
+        dummy.position.set(wx, wy - 3.6 * sc, wz);
+        dummy.rotation.set(0, ry, 0);
+        dummy.scale.set(sc, sc, sc);
+        dummy.updateMatrix();
+        chaletBaseMats.push(dummy.matrix.clone());
+
+        dummy.position.set(wx, wy + 2.55 * sc, wz);
+        dummy.updateMatrix();
+        chaletWallMats.push(dummy.matrix.clone());
+
+        dummy.position.set(wx, wy + 5.1 * sc, wz);
+        dummy.updateMatrix();
+        chaletRoofMats.push(dummy.matrix.clone());
+      }
+    }
+
+    const baseInst = new THREE.InstancedMesh(baseGeo, chaletBaseMat, chaletBaseMats.length);
+    const wallInst = new THREE.InstancedMesh(wallGeo, chaletWallMat, chaletWallMats.length);
+    const roofInst = new THREE.InstancedMesh(roofGeo, chaletRoofMat, chaletRoofMats.length);
+    for (let i = 0; i < chaletWallMats.length; i++) {
+      baseInst.setMatrixAt(i, chaletBaseMats[i]);
+      wallInst.setMatrixAt(i, chaletWallMats[i]);
+      roofInst.setMatrixAt(i, chaletRoofMats[i]);
+    }
+    baseInst.instanceMatrix.needsUpdate = true;
+    wallInst.instanceMatrix.needsUpdate = true;
+    roofInst.instanceMatrix.needsUpdate = true;
+    root.add(baseInst, wallInst, roofInst);
   }
-  baseInst.instanceMatrix.needsUpdate = true;
-  wallInst.instanceMatrix.needsUpdate = true;
-  roofInst.instanceMatrix.needsUpdate = true;
-  root.add(baseInst, wallInst, roofInst);
 
   // =========================================================================
   // DYNAMIC UPDATE LOOP (SIGNALS + HALOS, CROSSINGS, ANIMATED WATER, NIGHT GLOW)

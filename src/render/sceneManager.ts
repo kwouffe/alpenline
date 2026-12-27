@@ -6,9 +6,11 @@ import type {
   ScenarioDef,
   SignalingState,
   TrainControls,
+  TrainModelDef,
   TrainPhysicsState,
 } from '../types.ts';
 import type { RouteData } from '../core/route.ts';
+import { ALPINE_TRAIN, SHINKANSEN_MODELS } from '../core/trains.ts';
 import { SkyAndWeatherSystem } from './skyWeather.ts';
 import { buildAlpineWorld, sampleToMatrix4 } from './worldBuilder.ts';
 import type { BuiltWorld } from './worldBuilder.ts';
@@ -30,6 +32,7 @@ export class SceneManager {
   private cab: LocomotiveCab;
 
   private currentWeatherBuilt: string | null = null;
+  private currentTrainModelId: string;
   private quality: QualityPreset = 'high';
   cameraMode: CameraMode = 'cab';
 
@@ -40,14 +43,18 @@ export class SceneManager {
   private orbitPitch = 0.24;
   private orbitDistance = 26;
 
-  private readonly route: RouteData;
+  private route: RouteData;
+  private trainModel: TrainModelDef;
   private readonly tmpMat = new THREE.Matrix4();
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpLook = new THREE.Vector3();
 
-  constructor(canvas: HTMLCanvasElement, route: RouteData) {
+  constructor(canvas: HTMLCanvasElement, route: RouteData, initialTrain: TrainModelDef = ALPINE_TRAIN) {
     this.route = route;
+    this.trainModel = initialTrain;
+    this.currentTrainModelId = initialTrain.id;
+
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true,
@@ -61,11 +68,11 @@ export class SceneManager {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.12, 3400);
+    this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.12, 4800);
     this.skyWeather = new SkyAndWeatherSystem(this.scene);
 
-    this.playerTrain = buildAlpineExpressTrain(false);
-    this.aiTrain = buildAlpineExpressTrain(true);
+    this.playerTrain = buildAlpineExpressTrain(false, initialTrain);
+    this.aiTrain = buildAlpineExpressTrain(true, this.pickContrastingAiModel(initialTrain));
     this.cab = buildLocomotiveCab();
 
     this.scene.add(this.playerTrain.root);
@@ -77,11 +84,33 @@ export class SceneManager {
     window.addEventListener('resize', this.handleResize);
   }
 
-  loadScenarioEnvironment(scenario: ScenarioDef): void {
+  private pickContrastingAiModel(playerModel: TrainModelDef): TrainModelDef {
+    if (playerModel.region !== 'japan') return ALPINE_TRAIN;
+    // Pick a vibrant contrasting Shinkansen livery for oncoming traffic!
+    if (playerModel.id === 'shinkansen_e5') return SHINKANSEN_MODELS[0]; // N700S
+    return SHINKANSEN_MODELS[1]; // E5 Hayabusa emerald/pink
+  }
+
+  setContext(route: RouteData, scenario: ScenarioDef, trainModel: TrainModelDef): void {
+    this.route = route;
+    this.trainModel = trainModel;
     this.skyWeather.applyScenario(scenario, this.renderer);
 
-    // Rebuild static world meshes when weather biome OR language (3D signage) changes
-    const biomeKey = `${scenario.weather}:${getLang()}`;
+    if (this.currentTrainModelId !== trainModel.id) {
+      this.scene.remove(this.playerTrain.root);
+      this.playerTrain.dispose();
+      this.scene.remove(this.aiTrain.root);
+      this.aiTrain.dispose();
+
+      this.playerTrain = buildAlpineExpressTrain(false, trainModel);
+      this.aiTrain = buildAlpineExpressTrain(true, this.pickContrastingAiModel(trainModel));
+      this.scene.add(this.playerTrain.root);
+      this.scene.add(this.aiTrain.root);
+      this.currentTrainModelId = trainModel.id;
+    }
+
+    // Rebuild static world meshes when region, weather biome, OR language (3D signage) changes
+    const biomeKey = `${route.region}:${scenario.weather}:${getLang()}`;
     if (this.currentWeatherBuilt !== biomeKey) {
       if (this.world) {
         this.scene.remove(this.world.root);
@@ -91,6 +120,10 @@ export class SceneManager {
       this.scene.add(this.world.root);
       this.currentWeatherBuilt = biomeKey;
     }
+  }
+
+  loadScenarioEnvironment(scenario: ScenarioDef): void {
+    this.setContext(this.route, scenario, this.trainModel);
   }
 
   applyQuality(preset: QualityPreset): void {
@@ -134,10 +167,14 @@ export class SceneManager {
 
   /**
    * Live scenic 3D background camera for the Title / Scenario Selection Screen:
-   * glides gracefully alongside the Alpine Express crossing the grand curved stone viaduct!
+   * - Alps: glides alongside the Alpine Express crossing the grand curved stone viaduct.
+   * - Japan: hero 3/4 view of the selected Shinkansen streaking past Sakura & Mount Fuji!
    */
   renderMenuFlyover(elapsedSec: number, dt: number, scenario: ScenarioDef): void {
-    const demoS = 2640 + ((elapsedSec * 16.5) % 420);
+    const isJapan = this.route.region === 'japan';
+    const demoS = isJapan
+      ? 16440 + ((elapsedSec * 36.0) % 540)
+      : 2640 + ((elapsedSec * 16.5) % 420);
     const isNight = scenario.weather === 'night';
     const glow = isNight ? 1.0 : 0.15;
 
@@ -145,22 +182,38 @@ export class SceneManager {
     this.playerTrain.setVisible(true);
     this.playerTrain.updatePose(this.route, demoS, 0, true, 2, glow);
     this.aiTrain.setVisible(true);
-    this.aiTrain.updatePose(this.route, 3050 - ((elapsedSec * 19) % 480), this.route.adjacentTrackOffset, false, 2, glow);
+    const aiS = isJapan
+      ? 17050 - ((elapsedSec * 44) % 720)
+      : 3050 - ((elapsedSec * 19) % 480);
+    this.aiTrain.updatePose(this.route, aiS, this.route.adjacentTrackOffset, false, 2, glow);
 
-    const sp = this.route.spline.sampleAt(demoS - 14);
+    const sp = this.route.spline.sampleAt(isJapan ? demoS - 10 : demoS - 14);
     const rx = Math.cos(sp.heading);
     const rz = Math.sin(sp.heading);
-    const angle = Math.sin(elapsedSec * 0.18) * 0.35;
+    const angle = Math.sin(elapsedSec * 0.18) * 0.28;
 
-    const camLat = -32 - Math.cos(angle) * 10;
-    const camAhead = 26 + Math.sin(angle) * 14;
-    this.camera.position.set(
-      sp.x + rx * camLat + sp.tx * camAhead,
-      sp.y + 12.5 + Math.sin(elapsedSec * 0.25) * 2.0,
-      sp.z + rz * camLat + sp.tz * camAhead
-    );
-    this.camera.lookAt(sp.x - sp.tx * 8, sp.y + 1.8, sp.z - sp.tz * 8);
-    this.camera.fov = 52;
+    if (isJapan) {
+      // Hero front-left 3/4 angle showcasing the sculpted Shinkansen nose with Mount Fuji towering behind!
+      const camLat = -28 - Math.cos(angle) * 6;
+      const camAhead = 22 + Math.sin(angle) * 8;
+      this.camera.position.set(
+        sp.x + rx * camLat + sp.tx * camAhead,
+        sp.y + 8.5 + Math.sin(elapsedSec * 0.22) * 1.4,
+        sp.z + rz * camLat + sp.tz * camAhead
+      );
+      this.camera.lookAt(sp.x + rx * 4 - sp.tx * 6, sp.y + 4.8, sp.z + rz * 4 - sp.tz * 6);
+      this.camera.fov = 54;
+    } else {
+      const camLat = -32 - Math.cos(angle) * 10;
+      const camAhead = 26 + Math.sin(angle) * 14;
+      this.camera.position.set(
+        sp.x + rx * camLat + sp.tx * camAhead,
+        sp.y + 12.5 + Math.sin(elapsedSec * 0.25) * 2.0,
+        sp.z + rz * camLat + sp.tz * camAhead
+      );
+      this.camera.lookAt(sp.x - sp.tx * 8, sp.y + 1.8, sp.z - sp.tz * 8);
+      this.camera.fov = 52;
+    }
     this.camera.updateProjectionMatrix();
 
     if (this.world) {
@@ -206,7 +259,7 @@ export class SceneManager {
 
     const targetFov =
       this.cameraMode === 'cab' || this.cameraMode === 'nose'
-        ? 60 + Math.min(8, Math.abs(physics.speedKmh) * 0.065)
+        ? 60 + Math.min(13, Math.abs(physics.speedKmh) * 0.044)
         : 54;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);

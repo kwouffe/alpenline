@@ -173,7 +173,8 @@ export class SignalingAndDispatch {
     }
     sigState.nextSpeedChange = nextSpeedChange;
 
-    // 3. Next signal, AWS/KVB induction, and SPAD detection
+    // 3. Next signal, AWS/KVB/ATC induction, and SPAD detection
+    const awsLookahead = Math.max(190, Math.abs(physics.speedMs) * 7.5);
     let nextSignal: SignalingState['nextSignal'] = null;
     for (const sig of route.signals) {
       const dist = sig.s - physics.s;
@@ -181,7 +182,7 @@ export class SignalingAndDispatch {
 
       if (
         dist > 0 &&
-        dist < 190 &&
+        dist < awsLookahead &&
         physics.speedMs > 2.0 &&
         (aspect === 'amber' || aspect === 'red') &&
         !this.triggeredSignals.has(sig.id)
@@ -280,9 +281,10 @@ export class SignalingAndDispatch {
     sigState.atPlatform = alignedAtPlatform && Math.abs(physics.speedKmh) < 0.6;
 
     if (stopRecord) {
+      const nominalCruiseMs = route.region === 'japan' ? 48.0 : 21.0;
+      const projSpeedMs = Math.max(nominalCruiseMs * 0.9, Math.abs(physics.speedMs));
       const estEtaSec =
-        sigState.elapsedSec +
-        Math.max(0, sigState.distanceToStopM) / Math.max(12, Math.abs(physics.speedMs) || 20);
+        sigState.elapsedSec + Math.max(0, sigState.distanceToStopM) / projSpeedMs;
       sigState.scheduleDeltaSec = stopRecord.actualArrivalSec !== null
         ? stopRecord.actualArrivalSec - stopRecord.scheduledSec
         : Math.round(estEtaSec - stopRecord.scheduledSec);
@@ -490,9 +492,10 @@ export class AITrainDirector {
     passingFactor: 0,
   };
 
-  reset(playerStartS: number, routeLength: number): void {
-    this.state.s = Math.min(routeLength - 220, playerStartS + 2650);
-    this.state.speedMs = 24.5;
+  reset(playerStartS: number, routeLength: number, speedMs = 24.5): void {
+    const lead = speedMs > 45 ? 4600 : 2650;
+    this.state.s = Math.min(routeLength - 260, playerStartS + lead);
+    this.state.speedMs = speedMs;
     this.state.active = true;
     this.state.distanceToPlayer = Math.abs(this.state.s - playerStartS);
     this.state.passingFactor = 0;
@@ -500,10 +503,11 @@ export class AITrainDirector {
 
   update(playerS: number, routeLength: number, dt: number): void {
     this.state.s -= this.state.speedMs * dt;
-    // Once AI train has passed 900m behind the player, schedule the next opposing train ahead!
+    // Once AI train has passed behind the player, schedule the next opposing train ahead!
+    const respawnLead = this.state.speedMs > 45 ? 5800 : 3200;
     if (this.state.s < playerS - 950 || this.state.s < 120) {
-      const nextSpawn = playerS + 3200;
-      if (nextSpawn < routeLength - 200) {
+      const nextSpawn = playerS + respawnLead;
+      if (nextSpawn < routeLength - 220) {
         this.state.s = nextSpawn;
         this.state.active = true;
       } else {

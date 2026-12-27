@@ -1,7 +1,17 @@
 import './style.css';
-import type { ScenarioDef, SignalingState, TrainControls, TrainPhysicsState } from './types.ts';
+import type {
+  RegionId,
+  ScenarioDef,
+  SignalingState,
+  TrainControls,
+  TrainModelDef,
+  TrainPhysicsState,
+} from './types.ts';
 import { createAlpineRoute } from './core/route.ts';
-import { SCENARIOS } from './core/scenarios.ts';
+import type { RouteData } from './core/route.ts';
+import { createJapanShinkansenRoute } from './core/japanRoute.ts';
+import { getScenariosForRegion } from './core/scenarios.ts';
+import { ALPINE_TRAIN, SHINKANSEN_MODELS, getTrainModel } from './core/trains.ts';
 import {
   RailPhysicsEngine,
   createInitialControls,
@@ -26,25 +36,41 @@ function bootstrap(): void {
   const prefs = loadPreferences();
   setLang(prefs.lang);
 
-  const route = createAlpineRoute();
+  const routes: Record<RegionId, RouteData> = {
+    alpine: createAlpineRoute(),
+    japan: createJapanShinkansenRoute(),
+  };
+
+  let activeRegion: RegionId = prefs.region === 'japan' ? 'japan' : 'alpine';
+  let activeRoute: RouteData = routes[activeRegion];
+  let activeTrainModel: TrainModelDef =
+    activeRegion === 'japan'
+      ? getTrainModel(prefs.shinkansenId)
+      : ALPINE_TRAIN;
+  if (activeRegion === 'japan' && activeTrainModel.region !== 'japan') {
+    activeTrainModel = SHINKANSEN_MODELS[0];
+  }
+  let activeScenario: ScenarioDef = getScenariosForRegion(activeRegion)[0];
+
   const physicsEngine = new RailPhysicsEngine();
+  physicsEngine.setTrainModel(activeTrainModel);
   const dispatch = new SignalingAndDispatch();
   const aiDirector = new AITrainDirector();
   const sound = new RailwaySoundEngine();
-  const sceneMgr = new SceneManager(canvas, route);
+  sound.setProfile(activeRegion === 'japan' ? 'shinkansen' : 'alpine');
+  const sceneMgr = new SceneManager(canvas, activeRoute, activeTrainModel);
 
   sceneMgr.applyQuality(prefs.quality);
   sound.setVolume(prefs.volume);
   sound.setMuted(prefs.muted);
 
   let mode: AppMode = 'menu';
-  let activeScenario: ScenarioDef = SCENARIOS[0];
   let controls: TrainControls = createInitialControls();
-  let physics: TrainPhysicsState = createInitialPhysicsState(activeScenario.startS, route);
-  let sigState: SignalingState = dispatch.createInitialState(route, activeScenario);
+  let physics: TrainPhysicsState = createInitialPhysicsState(activeScenario.startS, activeRoute);
+  let sigState: SignalingState = dispatch.createInitialState(activeRoute, activeScenario);
 
-  // Load initial sunrise scenario for the live-3D title screen viaduct flyover!
-  sceneMgr.loadScenarioEnvironment(activeScenario);
+  // Load initial scenario environment for the live-3D title screen flyover!
+  sceneMgr.setContext(activeRoute, activeScenario, activeTrainModel);
 
   const toggleDoors = () => {
     sound.unlock();
@@ -105,21 +131,47 @@ function bootstrap(): void {
     sound.resume();
   };
 
-  const startScenario = (scenario: ScenarioDef) => {
+  const applySelectionContext = (
+    region: RegionId,
+    scenario: ScenarioDef,
+    trainModel: TrainModelDef
+  ) => {
+    activeRegion = region;
+    activeRoute = routes[region];
+    activeScenario = scenario;
+    activeTrainModel = trainModel;
+    savePreferences({
+      region,
+      ...(trainModel.region === 'japan' ? { shinkansenId: trainModel.id } : {}),
+    });
+    sound.setProfile(region === 'japan' ? 'shinkansen' : 'alpine');
+    physicsEngine.setTrainModel(trainModel);
+    hud.setRoute(activeRoute);
+    sceneMgr.setContext(activeRoute, scenario, trainModel);
+  };
+
+  const startScenario = (
+    region: RegionId,
+    scenario: ScenarioDef,
+    trainModel: TrainModelDef
+  ) => {
     sound.unlock();
     sound.resume();
-    activeScenario = scenario;
-    sceneMgr.loadScenarioEnvironment(scenario);
+    applySelectionContext(region, scenario, trainModel);
 
     const freshControls = createInitialControls();
     Object.assign(controls, freshControls);
     controls.wipers = scenario.weather === 'rain';
     controls.headlights = scenario.weather === 'night' || scenario.weather === 'rain' ? 2 : 1;
 
-    physics = createInitialPhysicsState(scenario.startS, route);
+    physics = createInitialPhysicsState(scenario.startS, activeRoute);
     physicsEngine.reset(scenario.startS);
-    sigState = dispatch.createInitialState(route, scenario);
-    aiDirector.reset(scenario.startS, route.spline.totalLength);
+    sigState = dispatch.createInitialState(activeRoute, scenario);
+    aiDirector.reset(
+      scenario.startS,
+      activeRoute.spline.totalLength,
+      region === 'japan' ? 76.0 : 24.5
+    );
     sceneMgr.setCameraMode('cab');
 
     mode = 'playing';
@@ -136,7 +188,7 @@ function bootstrap(): void {
     menus.showTitle();
   };
 
-  const hud = new SimHud(route, {
+  const hud = new SimHud(activeRoute, {
     onCycleCamera: () => {
       sound.unlock();
       sceneMgr.cycleCameraMode();
@@ -175,17 +227,16 @@ function bootstrap(): void {
     hud.update(physics, controls, sigState, activeScenario, sceneMgr.cameraMode, sound.isMuted());
     cabControls.syncVisuals(physics, sigState);
     menus.refreshLanguage();
-    sceneMgr.loadScenarioEnvironment(activeScenario);
+    sceneMgr.setContext(activeRoute, activeScenario, activeTrainModel);
   };
 
   const menus = new MenusUI(prefs, {
-    onSelectPreviewScenario: (sc) => {
-      activeScenario = sc;
-      sceneMgr.loadScenarioEnvironment(sc);
+    onSelectPreview: (region, sc, trainModel) => {
+      applySelectionContext(region, sc, trainModel);
     },
     onStartScenario: startScenario,
     onResume: resumeGame,
-    onRestart: () => startScenario(activeScenario),
+    onRestart: () => startScenario(activeRegion, activeScenario, activeTrainModel),
     onExitToMenu: exitToMenu,
     onChangeQuality: (q) => {
       sceneMgr.applyQuality(q);
@@ -250,18 +301,24 @@ function bootstrap(): void {
       renderedStaticOverlayFrame = false;
       cabControls.processKeyboard(dt);
 
-      const physEvents = physicsEngine.step(physics, controls, route, activeScenario.adhesion, dt);
+      const physEvents = physicsEngine.step(
+        physics,
+        controls,
+        activeRoute,
+        activeScenario.adhesion,
+        dt
+      );
       if (physEvents.hitJoint) {
         sound.playRailJoint(physics.speedKmh, physics.currentStructure === 'truss_bridge');
       }
 
-      aiDirector.update(physics.s, route.spline.totalLength, dt);
+      aiDirector.update(physics.s, activeRoute.spline.totalLength, dt);
 
       const sigEvents = dispatch.update(
         sigState,
         physics,
         controls,
-        route,
+        activeRoute,
         activeScenario,
         physEvents.hitBuffer,
         dt

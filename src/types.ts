@@ -1,3 +1,5 @@
+export type RegionId = 'alpine' | 'japan';
+
 export type WeatherPreset = 'clear' | 'rain' | 'night' | 'snow';
 
 export type QualityPreset = 'high' | 'medium' | 'eco';
@@ -9,6 +11,50 @@ export type SignalAspect = 'green' | 'amber' | 'red';
 export type DoorState = 'closed' | 'opening' | 'open' | 'closing';
 
 export type StructureKind = 'none' | 'truss_bridge' | 'viaduct' | 'tunnel' | 'snowshed';
+
+export type TrainModelId =
+  | 'alpine_re460'
+  | 'shinkansen_0'
+  | 'shinkansen_500'
+  | 'shinkansen_n700s'
+  | 'shinkansen_e5'
+  | 'shinkansen_e6'
+  | 'shinkansen_e7';
+
+export type NoseStyle = 'euro_loco' | 'bullet_0' | 'needle_500' | 'aero_n700s' | 'duckbill_e5' | 'sleek_e6' | 'one_motion_e7';
+
+export interface TrainModelDef {
+  id: TrainModelId;
+  region: RegionId;
+  code: string;
+  name: string;
+  nicknameFr: string;
+  nicknameEn: string;
+  year: number;
+  maxSpeedKmh: number;
+  powerMw: number;
+  /** Starting tractive effort (kN) */
+  maxTractiveKn: number;
+  /** Max regenerative/dynamic brake force (kN) */
+  maxDynamicBrakeKn: number;
+  /** Max pneumatic/blended brake force (kN) */
+  maxPneumaticBrakeKn: number;
+  /** Consist total mass in metric tons */
+  totalMassTons: number;
+  /** Fraction of consist weight on powered driving axles (0.38 loco-hauled, 0.80 Shinkansen EMU) */
+  adhesiveRatio: number;
+  /** Aerodynamic drag factor (lower for sleek Shinkansen noses) */
+  aeroDragCoeff: number;
+  /** Number of trailing coaches behind lead power car */
+  coachCount: number;
+  noseStyle: NoseStyle;
+  /** Primary & livery colors */
+  bodyColor: string;
+  upperColor: string;
+  stripeColor: string;
+  accentColor: string;
+  skirtColor: string;
+}
 
 export interface TrackSample {
   s: number;
@@ -55,7 +101,9 @@ export interface StationDef {
   /** Elevation ASL in meters */
   elevationASL: number;
   /** Architecture style */
-  style: 'terminus_canopy' | 'riverside' | 'cliffside' | 'alpine_chalet' | 'lake_terminal';
+  style: 'terminus_canopy' | 'riverside' | 'cliffside' | 'alpine_chalet' | 'lake_terminal' | 'shinkansen_hub';
+  /** Optional Japanese Kanji station name for JR bilingual signs */
+  jpName?: string;
   /** Scheduled arrival time from scenario start in seconds (0 for origin) */
   scheduledArrivalSec: number;
   /** Minimum dwell time in seconds once doors open */
@@ -107,6 +155,7 @@ export interface WhistleBoardDef {
 
 export interface ScenarioDef {
   id: string;
+  region: RegionId;
   title: string;
   subtitle: string;
   description: string;
