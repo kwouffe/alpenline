@@ -2,6 +2,8 @@ import type { QualityPreset, RunScoreSummary, ScenarioDef } from '../types.ts';
 import { SCENARIOS } from '../core/scenarios.ts';
 import { getAllScenarioBests } from './storage.ts';
 import type { UserPreferences } from './storage.ts';
+import { getLang, getScenarioCopy, t } from '../i18n.ts';
+import type { Lang } from '../i18n.ts';
 
 export interface MenuCallbacks {
   onSelectPreviewScenario: (scenario: ScenarioDef) => void;
@@ -11,6 +13,7 @@ export interface MenuCallbacks {
   onExitToMenu: () => void;
   onChangeQuality: (q: QualityPreset) => void;
   onChangeVolume: (v: number) => void;
+  onChangeLanguage: (lang: Lang) => void;
 }
 
 export class MenusUI {
@@ -21,6 +24,12 @@ export class MenusUI {
   private prefs: UserPreferences;
   private readonly cb: MenuCallbacks;
   private selectedScenario: ScenarioDef = SCENARIOS[0];
+  private lastDebriefPayload: {
+    scenario: ScenarioDef;
+    summary: RunScoreSummary;
+    isNewBest: boolean;
+    bufferCollision: boolean;
+  } | null = null;
 
   constructor(prefs: UserPreferences, cb: MenuCallbacks) {
     this.prefs = prefs;
@@ -48,28 +57,33 @@ export class MenusUI {
   }
 
   renderTitleScreen(): void {
+    const tr = t();
+    const lang = getLang();
     const bests = getAllScenarioBests();
+    const selectedCopy = getScenarioCopy(this.selectedScenario);
+
     const cardsHtml = SCENARIOS.map((sc) => {
       const best = bests[sc.id];
+      const copy = getScenarioCopy(sc);
       const active = sc.id === this.selectedScenario.id ? 'selected' : '';
       return `
         <button type="button" class="scenario-card ${active}" data-scenario-id="${sc.id}">
           <div class="sc-head">
             <span class="sc-accent" style="background:${sc.accentColor}"></span>
             <div class="sc-titles">
-              <strong>${sc.title}</strong>
-              <span>${sc.subtitle}</span>
+              <strong>${copy.title}</strong>
+              <span>${copy.subtitle}</span>
             </div>
             ${
               best
                 ? `<span class="sc-grade grade-${best.bestGrade}">${best.bestGrade}<small>${best.bestScore}</small></span>`
-                : `<span class="sc-diff">${sc.difficulty}</span>`
+                : `<span class="sc-diff">${copy.difficulty}</span>`
             }
           </div>
-          <p class="sc-desc">${sc.description}</p>
+          <p class="sc-desc">${copy.description}</p>
           <div class="sc-meta">
-            <span>${sc.durationLabel}</span>
-            <span>Adhesion μ = ${sc.adhesion.toFixed(2)}</span>
+            <span>${copy.durationLabel}</span>
+            <span>${tr.adhesionLabel} ${sc.adhesion.toFixed(2)}</span>
           </div>
         </button>
       `;
@@ -78,36 +92,42 @@ export class MenusUI {
     this.titleOverlay.innerHTML = `
       <div class="title-shell">
         <header class="brand-header">
-          <div class="brand-mark">
-            <span class="swiss-bar"></span>
-            <div>
-              <h1>ALPENLINE</h1>
-              <p class="brand-sub">GOTTHARD – SEEBLICK CORRIDOR · 11.2 KM ALPINE RAIL SIMULATOR</p>
+          <div class="brand-top-row">
+            <div class="brand-mark">
+              <span class="swiss-bar"></span>
+              <div>
+                <h1>ALPENLINE</h1>
+                <p class="brand-sub">${tr.brandSub}</p>
+              </div>
+            </div>
+            <div class="lang-switch" role="group" aria-label="Langue">
+              <button type="button" class="lang-btn ${lang === 'fr' ? 'active' : ''}" data-lang="fr">FR</button>
+              <button type="button" class="lang-btn ${lang === 'en' ? 'active' : ''}" data-lang="en">EN</button>
             </div>
           </div>
           <div class="brand-specs">
-            <span>Re 460 / IC-81 · 6.4 MW</span>
-            <span>222 t · 120 Hz Physics</span>
-            <span>ETCS · Westinghouse Air</span>
+            <span>${tr.brandSpec1}</span>
+            <span>${tr.brandSpec2}</span>
+            <span>${tr.brandSpec3}</span>
           </div>
         </header>
 
         <main class="scenario-panel">
           <div class="panel-heading">
-            <span>SELECT SERVICE</span>
-            <span class="panel-hint">Tap a timetable run · Mobile Touch & Desktop Ready</span>
+            <span>${tr.selectService}</span>
+            <span class="panel-hint">${tr.selectHint}</span>
           </div>
           <div class="scenario-grid">${cardsHtml}</div>
         </main>
 
         <footer class="title-footer">
           <button type="button" class="btn-primary btn-drive" id="menu-start-btn">
-            <span>DEPART SERVICE</span>
-            <small id="menu-start-sub">${this.selectedScenario.title} · ${this.selectedScenario.durationLabel}</small>
+            <span>${tr.departService}</span>
+            <small id="menu-start-sub">${selectedCopy.title} · ${selectedCopy.durationLabel}</small>
           </button>
           <div class="controls-strip">
-            <span><strong>Touch:</strong> Left rail Power/Dyn · Right rail Air Brake · Drag sky to look</span>
-            <span><strong>Keys:</strong> W/S Power · A/D Brake · Space Horn · O Doors · X Sand · F AWS · V Cam</span>
+            <span><strong>${tr.touchHintTitle}</strong> ${tr.touchHintBody}</span>
+            <span><strong>${tr.keysHintTitle}</strong> ${tr.keysHintBody}</span>
           </div>
         </footer>
       </div>
@@ -124,55 +144,73 @@ export class MenusUI {
       });
     });
 
+    this.titleOverlay.querySelectorAll<HTMLButtonElement>('[data-lang]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextLang = btn.dataset.lang as Lang;
+        if (nextLang !== getLang()) {
+          this.prefs.lang = nextLang;
+          this.cb.onChangeLanguage(nextLang);
+        }
+      });
+    });
+
     const startBtn = this.titleOverlay.querySelector('#menu-start-btn');
     startBtn?.addEventListener('click', () => {
       this.cb.onStartScenario(this.selectedScenario);
     });
   }
 
-  private renderPauseMenu(): void {
+  renderPauseMenu(): void {
+    const tr = t();
+    const lang = getLang();
     const qBtn = (q: QualityPreset, label: string) =>
       `<button type="button" class="seg-btn ${this.prefs.quality === q ? 'active' : ''}" data-quality="${q}">${label}</button>`;
+    const lBtn = (code: Lang, label: string) =>
+      `<button type="button" class="seg-btn ${lang === code ? 'active' : ''}" data-pause-lang="${code}">${label}</button>`;
+
+    const manualLis = tr.manualItems.map((item) => `<li>${item}</li>`).join('');
 
     this.pauseOverlay.innerHTML = `
       <div class="modal-card pause-card">
         <div class="modal-head">
           <div>
-            <span class="modal-kicker">SIMULATION PAUSED</span>
-            <h2>Driver Console & Settings</h2>
+            <span class="modal-kicker">${tr.pauseKicker}</span>
+            <h2>${tr.pauseTitle}</h2>
           </div>
-          <button type="button" class="btn-ghost" id="pause-close-btn">RESUME</button>
+          <button type="button" class="btn-ghost" id="pause-close-btn">${tr.resumeBtn}</button>
         </div>
 
         <div class="setting-group">
-          <label>Graphics Quality (Adaptive Mobile DPR)</label>
+          <label>${tr.languageLabel}</label>
+          <div class="seg-control seg-2">
+            ${lBtn('fr', 'FRANÇAIS')}
+            ${lBtn('en', 'ENGLISH')}
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <label>${tr.qualityLabel}</label>
           <div class="seg-control">
-            ${qBtn('high', 'HIGH')}
-            ${qBtn('medium', 'MEDIUM')}
-            ${qBtn('eco', 'ECO 60FPS')}
+            ${qBtn('high', tr.qualityHigh)}
+            ${qBtn('medium', tr.qualityMedium)}
+            ${qBtn('eco', tr.qualityEco)}
           </div>
         </div>
 
         <div class="setting-group">
-          <label for="pause-vol-slider">Master Audio Volume (<span id="pause-vol-pct">${Math.round(this.prefs.volume * 100)}%</span>)</label>
+          <label for="pause-vol-slider">${tr.volumeLabel} (<span id="pause-vol-pct">${Math.round(this.prefs.volume * 100)}%</span>)</label>
           <input type="range" id="pause-vol-slider" min="0" max="100" value="${Math.round(this.prefs.volume * 100)}" />
         </div>
 
         <div class="manual-box">
-          <h3>Alpine Driver Quick Reference</h3>
-          <ul>
-            <li><strong>Westinghouse Air Brake:</strong> Brake Cylinder pressure lags behind Brake Pipe — start braking 350–500 m before stations and speed drops.</li>
-            <li><strong>Dynamic Regen Brake:</strong> Pull the left lever below 0 (<code>D1–D3</code>) on the -2.6% descent to hold speed smoothly and recover kWh.</li>
-            <li><strong>Wheelslip & Sand:</strong> In Rain or Snow, ease power if <code>SLIP</code> flashes and hold <code>SAND</code> (<code>X</code>) for instant grip.</li>
-            <li><strong>AWS / PZB & Whistles:</strong> Acknowledge amber/red warnings (<code>F</code> or tap banner) and sound the Horn at <code>P</code> boards.</li>
-            <li><strong>Stations:</strong> Stop near the blue <code>H</code> marker, tap <code>DOORS</code> (<code>O</code>) to board, then close doors to release traction lock.</li>
-          </ul>
+          <h3>${tr.manualTitle}</h3>
+          <ul>${manualLis}</ul>
         </div>
 
         <div class="modal-actions">
-          <button type="button" class="btn-primary" id="pause-resume-btn">RESUME DRIVE</button>
-          <button type="button" class="btn-secondary" id="pause-restart-btn">RESTART SERVICE</button>
-          <button type="button" class="btn-ghost" id="pause-exit-btn">TIMETABLE MENU</button>
+          <button type="button" class="btn-primary" id="pause-resume-btn">${tr.resumeDriveBtn}</button>
+          <button type="button" class="btn-secondary" id="pause-restart-btn">${tr.restartBtn}</button>
+          <button type="button" class="btn-ghost" id="pause-exit-btn">${tr.timetableMenuBtn}</button>
         </div>
       </div>
     `;
@@ -181,6 +219,16 @@ export class MenusUI {
     this.pauseOverlay.querySelector('#pause-resume-btn')?.addEventListener('click', () => this.cb.onResume());
     this.pauseOverlay.querySelector('#pause-restart-btn')?.addEventListener('click', () => this.cb.onRestart());
     this.pauseOverlay.querySelector('#pause-exit-btn')?.addEventListener('click', () => this.cb.onExitToMenu());
+
+    this.pauseOverlay.querySelectorAll<HTMLButtonElement>('[data-pause-lang]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextLang = btn.dataset.pauseLang as Lang;
+        if (nextLang !== getLang()) {
+          this.prefs.lang = nextLang;
+          this.cb.onChangeLanguage(nextLang);
+        }
+      });
+    });
 
     this.pauseOverlay.querySelectorAll<HTMLButtonElement>('[data-quality]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -199,6 +247,15 @@ export class MenusUI {
       if (pct) pct.textContent = `${slider.value}%`;
       this.cb.onChangeVolume(v);
     });
+  }
+
+  refreshLanguage(): void {
+    this.renderTitleScreen();
+    this.renderPauseMenu();
+    if (this.lastDebriefPayload && !this.debriefOverlay.classList.contains('hidden')) {
+      const p = this.lastDebriefPayload;
+      this.showDebrief(p.scenario, p.summary, p.isNewBest, p.bufferCollision);
+    }
   }
 
   showTitle(): void {
@@ -230,6 +287,10 @@ export class MenusUI {
     isNewBest: boolean,
     bufferCollision: boolean
   ): void {
+    this.lastDebriefPayload = { scenario, summary, isNewBest, bufferCollision };
+    const tr = t();
+    const scCopy = getScenarioCopy(scenario);
+
     const scoreBar = (label: string, val: number, max: number) => `
       <div class="score-row">
         <span class="sr-label">${label}</span>
@@ -244,16 +305,16 @@ export class MenusUI {
           st.actualArrivalSec !== null ? st.actualArrivalSec - st.scheduledSec : null;
         const deltaTxt =
           delta === null
-            ? 'MISSED'
+            ? tr.missedCell
             : `${delta >= 0 ? '+' : '-'}${Math.abs(delta)}s`;
         const errTxt = st.overshot
-          ? 'OVERSHOT'
+          ? tr.overshotCell
           : st.stopErrorMeters !== null
             ? `±${st.stopErrorMeters.toFixed(1)} m`
             : '—';
         return `
           <tr>
-            <td>${st.stationName}</td>
+            <td>${tr.stations[st.stationId]?.name ?? st.stationName}</td>
             <td class="hud-mono">${deltaTxt}</td>
             <td class="hud-mono">${errTxt}</td>
           </tr>
@@ -265,29 +326,29 @@ export class MenusUI {
       <div class="modal-card debrief-card">
         <div class="debrief-head">
           <div>
-            <span class="modal-kicker">${bufferCollision ? 'SERVICE TERMINATED · BUFFER IMPACT' : 'SERVICE COMPLETE · TELEMETRY REPORT'}</span>
-            <h2>${scenario.title}</h2>
-            <p class="debrief-sub">Avg Stop Accuracy: ±${summary.avgStopErrorM.toFixed(1)} m · Net Traction Energy: ${summary.energyNetKwh} kWh</p>
+            <span class="modal-kicker">${bufferCollision ? tr.debriefTerminatedKicker : tr.debriefCompleteKicker}</span>
+            <h2>${scCopy.title}</h2>
+            <p class="debrief-sub">${tr.debriefSub(summary.avgStopErrorM.toFixed(1), summary.energyNetKwh)}</p>
           </div>
           <div class="grade-stamp grade-${summary.grade}">
             <span class="gs-letter">${summary.grade}</span>
             <span class="gs-score hud-mono">${summary.totalScore}<small>/1000</small></span>
-            ${isNewBest ? '<span class="gs-new">NEW BEST</span>' : ''}
+            ${isNewBest ? `<span class="gs-new">${tr.newBestBadge}</span>` : ''}
           </div>
         </div>
 
         <div class="debrief-grid">
           <div class="score-breakdown">
-            ${scoreBar('Punctuality', summary.punctualityScore, 220)}
-            ${scoreBar('Stop Precision', summary.precisionScore, 220)}
-            ${scoreBar('Speed Discipline', summary.disciplineScore, 200)}
-            ${scoreBar('Passenger Comfort', summary.comfortScore, 160)}
-            ${scoreBar('Signaling & Safety', summary.safetyScore, 200)}
+            ${scoreBar(tr.scorePunctuality, summary.punctualityScore, 220)}
+            ${scoreBar(tr.scorePrecision, summary.precisionScore, 220)}
+            ${scoreBar(tr.scoreDiscipline, summary.disciplineScore, 200)}
+            ${scoreBar(tr.scoreComfort, summary.comfortScore, 160)}
+            ${scoreBar(tr.scoreSafety, summary.safetyScore, 200)}
           </div>
 
           <div class="stops-table-wrap">
             <table>
-              <thead><tr><th>Station</th><th>Delta</th><th>Stop Acc.</th></tr></thead>
+              <thead><tr><th>${tr.thStation}</th><th>${tr.thDelta}</th><th>${tr.thStopAcc}</th></tr></thead>
               <tbody>${stopsRows}</tbody>
             </table>
           </div>
@@ -295,18 +356,18 @@ export class MenusUI {
 
         <div class="telemetry-chart-box">
           <div class="tc-head">
-            <span>SPEED vs. DISTANCE TELEMETRY</span>
+            <span>${tr.telemetryHeading}</span>
             <span class="tc-legend">
-              <i class="lg-actual"></i> Train Speed
-              <i class="lg-limit"></i> Line Limit
+              <i class="lg-actual"></i> ${tr.legendSpeed}
+              <i class="lg-limit"></i> ${tr.legendLimit}
             </span>
           </div>
           ${this.buildTelemetrySvg(summary)}
         </div>
 
         <div class="modal-actions">
-          <button type="button" class="btn-primary" id="debrief-retry-btn">DRIVE AGAIN</button>
-          <button type="button" class="btn-secondary" id="debrief-menu-btn">TIMETABLE MENU</button>
+          <button type="button" class="btn-primary" id="debrief-retry-btn">${tr.driveAgainBtn}</button>
+          <button type="button" class="btn-secondary" id="debrief-menu-btn">${tr.timetableMenuBtn}</button>
         </div>
       </div>
     `;
@@ -319,7 +380,7 @@ export class MenusUI {
   private buildTelemetrySvg(summary: RunScoreSummary): string {
     const pts = summary.telemetry;
     if (pts.length < 2) {
-      return '<div class="tc-empty">Insufficient telemetry distance recorded.</div>';
+      return `<div class="tc-empty">${t().telemetryEmpty}</div>`;
     }
     const w = 520;
     const h = 115;

@@ -10,6 +10,7 @@ import type {
   TrainPhysicsState,
 } from '../types.ts';
 import type { RouteData } from './route.ts';
+import { getStationName, t } from '../i18n.ts';
 
 export class SignalingAndDispatch {
   private eventCounter = 0;
@@ -44,7 +45,7 @@ export class SignalingAndDispatch {
       const st = route.stations[i];
       stops.push({
         stationId: st.id,
-        stationName: st.name,
+        stationName: getStationName(st),
         scheduledSec: Math.round((st.scheduledArrivalSec - baseTimeOffset) * scenario.schedulePace),
         actualArrivalSec: null,
         stopErrorMeters: null,
@@ -53,9 +54,7 @@ export class SignalingAndDispatch {
       });
     }
 
-    // Count whistle boards ahead of startS
     const whistleTotal = route.whistleBoards.filter((wb) => wb.s > scenario.startS + 30).length;
-
     const targetStationIndex = Math.min(scenario.endStationIndex, scenario.startStationIndex + 1);
     const targetStation = route.stations[targetStationIndex];
 
@@ -89,7 +88,7 @@ export class SignalingAndDispatch {
       maxSpeedKmh: 0,
       stops,
       recentEvent: {
-        text: `Depart ${startStation.name} · Release brakes & advance power`,
+        text: t().evDepart(getStationName(startStation)),
         tone: 'info',
         id: ++this.eventCounter,
       },
@@ -103,7 +102,7 @@ export class SignalingAndDispatch {
     sigState.aws.active = false;
     sigState.aws.timerSec = 0;
     sigState.awsAcknowledged += 1;
-    this.pushEvent(sigState, 'AWS / PZB Acknowledged', 'good');
+    this.pushEvent(sigState, t().evAwsAck, 'good');
     return true;
   }
 
@@ -130,15 +129,15 @@ export class SignalingAndDispatch {
       return { awsTriggered, spadTriggered, boardingCompleteJustNow, whistleScored };
     }
 
+    const tr = t();
     sigState.elapsedSec += dt;
     sigState.maxSpeedKmh = Math.max(sigState.maxSpeedKmh, physics.speedKmh);
 
-    // Check catastrophic buffer collision
     if (hitBuffer) {
       sigState.finished = true;
       sigState.finishReason = 'buffer_collision';
       controls.emergency = true;
-      this.pushEvent(sigState, 'BUFFER COLLISION — Emergency Halt', 'danger');
+      this.pushEvent(sigState, tr.evBufferCollision, 'danger');
       return { awsTriggered, spadTriggered: true, boardingCompleteJustNow, whistleScored };
     }
 
@@ -148,7 +147,7 @@ export class SignalingAndDispatch {
         if (sigState.aspects[sig.id] !== sig.clearedAspect) {
           sigState.aspects[sig.id] = sig.clearedAspect;
           if (sig.clearedAspect === 'green') {
-            this.pushEvent(sigState, `Signal ${sig.id.replace('sig_', '').toUpperCase()} cleared to GREEN`, 'info');
+            this.pushEvent(sigState, tr.evSignalCleared(sig.id.replace('sig_', '').toUpperCase()), 'info');
           }
         }
       }
@@ -174,13 +173,12 @@ export class SignalingAndDispatch {
     }
     sigState.nextSpeedChange = nextSpeedChange;
 
-    // 3. Next signal, AWS/PZB magnet induction (180m before amber/red signals), and SPAD detection
+    // 3. Next signal, AWS/KVB induction, and SPAD detection
     let nextSignal: SignalingState['nextSignal'] = null;
     for (const sig of route.signals) {
       const dist = sig.s - physics.s;
       const aspect = sigState.aspects[sig.id];
 
-      // AWS magnet triggers ~190m prior to a restrictive (amber/red) signal while moving
       if (
         dist > 0 &&
         dist < 190 &&
@@ -191,14 +189,13 @@ export class SignalingAndDispatch {
         this.triggeredSignals.add(sig.id);
         sigState.aws = {
           active: true,
-          reason: aspect === 'red' ? 'DANGER SIGNAL AHEAD' : 'CAUTION ASPECT — ACKNOWLEDGE',
+          reason: aspect === 'red' ? tr.awsDangerAhead : tr.awsCautionAhead,
           timerSec: 4.5,
           maxTimerSec: 4.5,
         };
         awsTriggered = true;
       }
 
-      // Check passing signal
       if (dist <= 0 && !this.passedSignals.has(sig.id) && sig.s > scenario.startS + 10) {
         this.passedSignals.add(sig.id);
         if (aspect === 'red' && sig.kind !== 'buffer') {
@@ -206,7 +203,7 @@ export class SignalingAndDispatch {
           controls.emergency = true;
           controls.powerLever = 0;
           spadTriggered = true;
-          this.pushEvent(sigState, 'SPAD — Passed Red Signal! Emergency Brake Applied', 'danger');
+          this.pushEvent(sigState, tr.evSpad, 'danger');
         }
       }
 
@@ -216,7 +213,6 @@ export class SignalingAndDispatch {
     }
     sigState.nextSignal = nextSignal;
 
-    // AWS watchdog countdown: if not acknowledged in time -> emergency intervention
     if (sigState.aws.active) {
       sigState.aws.timerSec -= dt;
       if (sigState.aws.timerSec <= 0) {
@@ -225,23 +221,22 @@ export class SignalingAndDispatch {
         controls.emergency = true;
         controls.powerLever = 0;
         spadTriggered = true;
-        this.pushEvent(sigState, 'AWS Missed — Automatic Emergency Brake Intervention!', 'danger');
+        this.pushEvent(sigState, tr.evAwsMissed, 'danger');
       }
     }
 
-    // 4. Whistle Boards ("P") compliance
+    // 4. Whistle Boards ("S" / "P") compliance
     let nextWb: SignalingState['nextWhistleBoard'] = null;
     for (const wb of route.whistleBoards) {
       if (wb.s <= scenario.startS + 20) continue;
       const dist = wb.s - physics.s;
       const acked = this.ackedWhistleBoards.has(wb.id);
 
-      // Award if horn sounded within [-35m .. +130m] of whistle board
       if (!acked && dist <= 135 && dist >= -35 && controls.horn && physics.speedMs > 2) {
         this.ackedWhistleBoards.add(wb.id);
         sigState.whistleHits += 1;
         whistleScored = true;
-        this.pushEvent(sigState, 'Whistle Board Acknowledged (+25 pts)', 'good');
+        this.pushEvent(sigState, tr.evWhistleAck, 'good');
       } else if (!acked && dist < -40 && !this.missedWhistleBoards.has(wb.id)) {
         this.missedWhistleBoards.add(wb.id);
       }
@@ -267,25 +262,24 @@ export class SignalingAndDispatch {
     ) {
       sigState.comfortViolations += 1;
       this.comfortCooldown = 2.8;
-      this.pushEvent(sigState, 'Rough Braking / Jerk — Smooth out handle inputs', 'warn');
+      this.pushEvent(sigState, tr.evRoughJerk, 'warn');
     }
 
     // 6. Station Stopping, Doors & Boarding Lifecycle
     const targetStation = route.stations[sigState.targetStationIndex];
+    const targetName = getStationName(targetStation);
     const stopIdx = sigState.targetStationIndex - (scenario.startStationIndex + 1);
     const stopRecord = sigState.stops[stopIdx];
+    if (stopRecord) stopRecord.stationName = targetName;
 
     sigState.distanceToStopM = targetStation.sStop - physics.s;
     const stopErr = Math.abs(sigState.distanceToStopM);
 
-    // Train is aligned at platform if nose is within [sStart + 50, sEnd + 15]
     const alignedAtPlatform =
       physics.s >= targetStation.sStart + 30 && physics.s <= targetStation.sEnd + 18;
     sigState.atPlatform = alignedAtPlatform && Math.abs(physics.speedKmh) < 0.6;
 
-    // Update live schedule delta against upcoming stop
     if (stopRecord) {
-      // Smooth estimate based on remaining time vs scheduled arrival
       const estEtaSec =
         sigState.elapsedSec +
         Math.max(0, sigState.distanceToStopM) / Math.max(12, Math.abs(physics.speedMs) || 20);
@@ -294,7 +288,6 @@ export class SignalingAndDispatch {
         : Math.round(estEtaSec - stopRecord.scheduledSec);
     }
 
-    // Check if train overshot a non-terminus station without stopping
     if (
       !targetStation.isTerminus &&
       physics.s > targetStation.sEnd + 65 &&
@@ -304,7 +297,7 @@ export class SignalingAndDispatch {
       stopRecord.overshot = true;
       stopRecord.completed = true;
       stopRecord.stopErrorMeters = Math.round(physics.s - targetStation.sStop);
-      this.pushEvent(sigState, `Missed Station: ${targetStation.name}!`, 'danger');
+      this.pushEvent(sigState, tr.evMissedStation(targetName), 'danger');
       if (sigState.targetStationIndex < scenario.endStationIndex) {
         sigState.targetStationIndex += 1;
         sigState.boardingProgress = 0;
@@ -312,23 +305,22 @@ export class SignalingAndDispatch {
       }
     }
 
-    // Boarding when stopped at platform with doors open
     if (sigState.atPlatform && stopRecord && !stopRecord.completed) {
       if (stopRecord.actualArrivalSec === null) {
         stopRecord.actualArrivalSec = Math.round(sigState.elapsedSec);
         stopRecord.stopErrorMeters = Math.round(stopErr * 10) / 10;
         const quality =
-          stopErr <= 6 ? 'PINPOINT STOP!' : stopErr <= 18 ? 'Good Stop' : 'Acceptable Stop';
+          stopErr <= 6 ? tr.evStopPinpoint : stopErr <= 18 ? tr.evStopGood : tr.evStopAcceptable;
         if (targetStation.isTerminus) {
           this.pushEvent(
             sigState,
-            `${quality} (±${stopErr.toFixed(1)} m) · Open doors to complete service`,
+            tr.evTerminusArrived(quality, stopErr.toFixed(1)),
             stopErr <= 10 ? 'good' : 'info'
           );
         } else {
           this.pushEvent(
             sigState,
-            `${quality} at ${targetStation.name} (±${stopErr.toFixed(1)} m) · Open DOORS`,
+            tr.evStationArrived(quality, targetName, stopErr.toFixed(1)),
             stopErr <= 10 ? 'good' : 'info'
           );
         }
@@ -342,7 +334,7 @@ export class SignalingAndDispatch {
             sigState.finished = true;
             sigState.finishReason = 'completed';
             boardingCompleteJustNow = true;
-            this.pushEvent(sigState, `Service Complete at ${targetStation.name}!`, 'good');
+            this.pushEvent(sigState, tr.evServiceComplete(targetName), 'good');
           }
         } else {
           const dwell = Math.max(6, targetStation.dwellSec);
@@ -351,17 +343,12 @@ export class SignalingAndDispatch {
           if (prevProg < 1 && sigState.boardingProgress >= 1) {
             sigState.readyToDepart = true;
             boardingCompleteJustNow = true;
-            this.pushEvent(
-              sigState,
-              `Boarding complete at ${targetStation.name} · Close DOORS & depart`,
-              'good'
-            );
+            this.pushEvent(sigState, tr.evBoardingDone(targetName), 'good');
           }
         }
       }
     }
 
-    // Advance to next target station once boarding completed & doors closed
     if (
       stopRecord &&
       !stopRecord.completed &&
@@ -374,7 +361,11 @@ export class SignalingAndDispatch {
         sigState.boardingProgress = 0;
         sigState.readyToDepart = false;
         const nextSt = route.stations[sigState.targetStationIndex];
-        this.pushEvent(sigState, `Next stop: ${nextSt.name} (${((nextSt.sStop - physics.s) / 1000).toFixed(1)} km)`, 'info');
+        this.pushEvent(
+          sigState,
+          tr.evNextStop(getStationName(nextSt), ((nextSt.sStop - physics.s) / 1000).toFixed(1)),
+          'info'
+        );
       }
     }
 

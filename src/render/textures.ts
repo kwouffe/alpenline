@@ -260,7 +260,11 @@ export function createPlatformTexture(): THREE.CanvasTexture {
 /**
  * Crisp Swiss/European enameled blue station nameplate.
  */
-export function createStationSignTexture(name: string, elevASL: number): THREE.CanvasTexture {
+export function createStationSignTexture(
+  name: string,
+  elevASL: number,
+  elevUnit = 'm d’alt.'
+): THREE.CanvasTexture {
   const { canvas, ctx } = makeCanvas(512, 128);
   ctx.fillStyle = '#143366';
   ctx.fillRect(0, 0, 512, 128);
@@ -275,13 +279,13 @@ export function createStationSignTexture(name: string, elevASL: number): THREE.C
   ctx.fillRect(18, 22, 12, 84);
 
   ctx.fillStyle = '#ffffff';
-  ctx.font = '700 42px "Space Grotesk", "Inter", sans-serif';
+  ctx.font = '700 40px "Space Grotesk", "Inter", sans-serif';
   ctx.textBaseline = 'middle';
-  ctx.fillText(name, 46, 56);
+  ctx.fillText(name, 46, 54);
 
   ctx.fillStyle = '#b9cce6';
   ctx.font = '600 22px "JetBrains Mono", monospace';
-  ctx.fillText(`${elevASL} m ü. M.  ·  ALPENLINE`, 46, 94);
+  ctx.fillText(`${elevASL} ${elevUnit}  ·  ALPENLINE`, 46, 94);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -335,9 +339,9 @@ export function createSpeedBoardTexture(limitKmh: number, isAdvanceWarning = fal
 }
 
 /**
- * European Whistle Board ("P" - Pfeiftafel) or Stop Board ("H" - Haltetafel).
+ * European Whistle Board ("S" Siffler / "P" Pfeiftafel) or Stop Board ("H").
  */
-export function createRailwayMarkerTexture(letter: 'P' | 'H'): THREE.CanvasTexture {
+export function createRailwayMarkerTexture(letter: 'S' | 'P' | 'H'): THREE.CanvasTexture {
   const { canvas, ctx } = makeCanvas(256, 256);
   const isStop = letter === 'H';
 

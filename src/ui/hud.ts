@@ -7,6 +7,7 @@ import type {
 } from '../types.ts';
 import type { RouteData } from '../core/route.ts';
 import { formatClockTime } from '../core/scenarios.ts';
+import { getStationName, t } from '../i18n.ts';
 
 export interface HudCallbacks {
   onCycleCamera: () => void;
@@ -20,14 +21,25 @@ export interface HudCallbacks {
 
 /**
  * Swiss-railway ETCS Level 2 inspired Driver Machine Interface (DMI) HUD.
- * Features circular speedometer with overspeed arc, live 2.2 km elevation & speed lookahead strip,
- * Westinghouse BP/BC pneumatic gauges, kN tractive/regen effort bar, live signal monitor,
- * AWS/PZB alert banner, and station stopping guide.
+ * Fully localized in French (default) and English with authentic railway labels (CG/CF, KVB, etc.).
  */
 export class SimHud {
   readonly root: HTMLElement;
 
   // Cached DOM references for zero-allocation 60fps updates
+  private nextStopLabelEl!: HTMLElement;
+  private profileWrapEl!: HTMLElement;
+  private camKeyEl!: HTMLElement;
+  private lightKeyEl!: HTMLElement;
+  private wiperKeyEl!: HTMLElement;
+  private pauseBtnEl!: HTMLButtonElement;
+  private awsTagEl!: HTMLElement;
+  private tractionLabelEl!: HTMLElement;
+  private gradeLabelEl!: HTMLElement;
+  private signalLabelEl!: HTMLElement;
+  private bpLabelEl!: HTMLElement;
+  private bcLabelEl!: HTMLElement;
+
   private stationNameEl!: HTMLElement;
   private stationDistEl!: HTMLElement;
   private scheduleDeltaEl!: HTMLElement;
@@ -74,6 +86,7 @@ export class SimHud {
     this.root.className = 'sim-hud hidden';
     this.root.innerHTML = this.buildMarkup();
     this.bindElements();
+    this.applyLanguage();
   }
 
   private buildMarkup(): string {
@@ -81,34 +94,34 @@ export class SimHud {
       <header class="hud-top">
         <div class="hud-station-card">
           <div class="hud-station-row">
-            <span class="hud-label">NEXT STOP</span>
+            <span class="hud-label" id="hud-next-stop-label">PROCHAIN ARRÊT</span>
             <span class="hud-clock" id="hud-clock">07:15:00</span>
           </div>
           <div class="hud-station-main">
-            <strong id="hud-station-name">Flussbrücke</strong>
+            <strong id="hud-station-name">Pont-du-Torrent</strong>
             <span id="hud-station-dist" class="hud-mono">1.95 km</span>
             <span id="hud-delta" class="hud-delta on-time">0:00</span>
           </div>
         </div>
 
-        <div class="hud-profile-wrap" title="2.2 km Track Elevation, Structures & Speed Profile">
+        <div class="hud-profile-wrap" id="hud-profile-wrap">
           <canvas id="hud-profile-canvas" width="320" height="58"></canvas>
         </div>
 
         <div class="hud-actions">
-          <button type="button" class="hud-chip" id="hud-btn-cam" aria-label="Switch Camera">
-            <span class="chip-k">CAM</span><span class="chip-v" id="hud-cam-val">CAB</span>
+          <button type="button" class="hud-chip" id="hud-btn-cam" aria-label="Caméra">
+            <span class="chip-k" id="hud-cam-k">CAM</span><span class="chip-v" id="hud-cam-val">CAB</span>
           </button>
-          <button type="button" class="hud-chip" id="hud-btn-lights" aria-label="Toggle Headlights">
-            <span class="chip-k">LGT</span><span class="chip-v" id="hud-light-val">HI</span>
+          <button type="button" class="hud-chip" id="hud-btn-lights" aria-label="Phares">
+            <span class="chip-k" id="hud-light-k">FEUX</span><span class="chip-v" id="hud-light-val">FORT</span>
           </button>
-          <button type="button" class="hud-chip" id="hud-btn-wipers" aria-label="Toggle Wipers">
-            <span class="chip-k">WPR</span><span class="chip-v" id="hud-wiper-val">OFF</span>
+          <button type="button" class="hud-chip" id="hud-btn-wipers" aria-label="Essuie-glaces">
+            <span class="chip-k" id="hud-wiper-k">ESS.</span><span class="chip-v" id="hud-wiper-val">OFF</span>
           </button>
-          <button type="button" class="hud-chip icon-only" id="hud-btn-mute" aria-label="Toggle Audio">
-            SND
+          <button type="button" class="hud-chip icon-only" id="hud-btn-mute" aria-label="Audio">
+            SON
           </button>
-          <button type="button" class="hud-chip icon-only" id="hud-btn-pause" aria-label="Pause Menu">
+          <button type="button" class="hud-chip icon-only" id="hud-btn-pause" aria-label="Menu">
             MENU
           </button>
         </div>
@@ -117,24 +130,24 @@ export class SimHud {
       <div class="hud-alerts">
         <button type="button" class="hud-aws-banner hidden" id="hud-aws-banner">
           <div class="aws-row">
-            <span class="aws-tag">AWS / PZB</span>
-            <span id="hud-aws-reason">CAUTION ASPECT — TAP OR PRESS F</span>
+            <span class="aws-tag" id="hud-aws-tag">KVB / SIGNAL</span>
+            <span id="hud-aws-reason">AVERTISSEMENT — TOUCHEZ / [F]</span>
           </div>
           <div class="aws-track"><div class="aws-fill" id="hud-aws-bar"></div></div>
         </button>
 
         <div class="hud-boarding-banner hidden" id="hud-boarding-banner">
-          <span id="hud-boarding-text">STOPPED AT PLATFORM · TAP DOORS</span>
+          <span id="hud-boarding-text">À QUAI · OUVREZ LES PORTES</span>
           <div class="boarding-track"><div class="boarding-fill" id="hud-boarding-fill"></div></div>
         </div>
 
         <div class="hud-toast hidden" id="hud-toast"></div>
       </div>
 
-      <section class="hud-dmi-pod" aria-label="ETCS Driver Machine Interface">
+      <section class="hud-dmi-pod" aria-label="Pupitre ETCS">
         <div class="dmi-col dmi-left">
           <div class="dmi-stat">
-            <span class="dmi-k">TRACTION</span>
+            <span class="dmi-k" id="hud-traction-k">TRACTION</span>
             <span class="dmi-v hud-mono" id="hud-effort-val">0 kN</span>
           </div>
           <div class="dmi-effort-track">
@@ -142,12 +155,12 @@ export class SimHud {
             <div class="dmi-effort-fill" id="hud-effort-bar"></div>
           </div>
           <div class="dmi-stat-row">
-            <span class="dmi-k">GRADE</span>
+            <span class="dmi-k" id="hud-grade-k">PENTE</span>
             <span class="dmi-v hud-mono" id="hud-grade">0.0%</span>
           </div>
           <div class="dmi-badges">
-            <span class="dmi-badge warn hidden" id="hud-slip-badge">SLIP</span>
-            <span class="dmi-badge info hidden" id="hud-lock-badge">LOCK</span>
+            <span class="dmi-badge warn hidden" id="hud-slip-badge">PATIN.</span>
+            <span class="dmi-badge info hidden" id="hud-lock-badge">PORTE</span>
           </div>
         </div>
 
@@ -171,18 +184,18 @@ export class SimHud {
           <div class="dmi-signal-box">
             <span class="sig-lamp green" id="hud-sig-lamp"></span>
             <div class="sig-meta">
-              <span class="dmi-k">SIGNAL</span>
+              <span class="dmi-k" id="hud-signal-k">SIGNAL</span>
               <span class="dmi-v hud-mono" id="hud-sig-dist">110 m</span>
             </div>
           </div>
           <div class="dmi-pneumatic">
             <div class="pneu-row">
-              <span class="dmi-k">BP</span>
+              <span class="dmi-k" id="hud-bp-k">CG</span>
               <div class="pneu-track"><div class="pneu-fill bp" id="hud-bp-bar"></div></div>
               <span class="pneu-v hud-mono" id="hud-bp-val">5.0</span>
             </div>
             <div class="pneu-row">
-              <span class="dmi-k">BC</span>
+              <span class="dmi-k" id="hud-bc-k">CF</span>
               <div class="pneu-track"><div class="pneu-fill bc" id="hud-bc-bar"></div></div>
               <span class="pneu-v hud-mono" id="hud-bc-val">0.0</span>
             </div>
@@ -194,6 +207,19 @@ export class SimHud {
 
   private bindElements(): void {
     const q = <T extends HTMLElement>(sel: string): T => this.root.querySelector(sel) as T;
+    this.nextStopLabelEl = q('#hud-next-stop-label');
+    this.profileWrapEl = q('#hud-profile-wrap');
+    this.camKeyEl = q('#hud-cam-k');
+    this.lightKeyEl = q('#hud-light-k');
+    this.wiperKeyEl = q('#hud-wiper-k');
+    this.pauseBtnEl = q('#hud-btn-pause');
+    this.awsTagEl = q('#hud-aws-tag');
+    this.tractionLabelEl = q('#hud-traction-k');
+    this.gradeLabelEl = q('#hud-grade-k');
+    this.signalLabelEl = q('#hud-signal-k');
+    this.bpLabelEl = q('#hud-bp-k');
+    this.bcLabelEl = q('#hud-bc-k');
+
     this.stationNameEl = q('#hud-station-name');
     this.stationDistEl = q('#hud-station-dist');
     this.scheduleDeltaEl = q('#hud-delta');
@@ -232,9 +258,26 @@ export class SimHud {
     this.lightBtnEl.addEventListener('click', () => this.cb.onToggleLights());
     this.wiperBtnEl.addEventListener('click', () => this.cb.onToggleWipers());
     this.muteBtnEl.addEventListener('click', () => this.cb.onToggleMute());
-    q('#hud-btn-pause').addEventListener('click', () => this.cb.onOpenPause());
+    this.pauseBtnEl.addEventListener('click', () => this.cb.onOpenPause());
     this.awsBannerEl.addEventListener('click', () => this.cb.onAckAws());
     this.boardingBannerEl.addEventListener('click', () => this.cb.onToggleDoors());
+  }
+
+  applyLanguage(): void {
+    const tr = t();
+    this.nextStopLabelEl.textContent = tr.nextStop;
+    this.profileWrapEl.title = tr.profileTitle;
+    this.camKeyEl.textContent = tr.camLabel;
+    this.lightKeyEl.textContent = tr.lightsLabel;
+    this.wiperKeyEl.textContent = tr.wipersLabel;
+    this.pauseBtnEl.textContent = tr.menuBtn;
+    this.awsTagEl.textContent = tr.awsTag;
+    this.tractionLabelEl.textContent = tr.tractionLabel;
+    this.gradeLabelEl.textContent = tr.gradeLabel;
+    this.signalLabelEl.textContent = tr.signalLabel;
+    this.bpLabelEl.textContent = tr.bpLabel;
+    this.bcLabelEl.textContent = tr.bcLabel;
+    this.slipBadgeEl.textContent = tr.slipBadge;
   }
 
   setVisible(visible: boolean): void {
@@ -249,9 +292,12 @@ export class SimHud {
     camMode: CameraMode,
     muted: boolean
   ): void {
+    const tr = t();
+
     // 1. Station, Distance & Schedule Delta
     const targetSt = this.route.stations[sigState.targetStationIndex];
-    this.stationNameEl.textContent = targetSt.name;
+    const targetName = getStationName(targetSt);
+    this.stationNameEl.textContent = targetName;
     const dist = sigState.distanceToStopM;
     this.stationDistEl.textContent =
       Math.abs(dist) >= 1000
@@ -269,7 +315,7 @@ export class SimHud {
     const clockSec = scenario.startClockMinutes * 60 + sigState.elapsedSec;
     this.clockEl.textContent = formatClockTime(clockSec);
 
-    // 2. Speedometer Dial (Arc total length ~ 236 units for 250° sweep covering 0..160 km/h)
+    // 2. Speedometer Dial
     const maxDial = 160;
     const arcLen = 236;
     const speedAbs = Math.max(0, Math.abs(physics.speedKmh));
@@ -320,7 +366,7 @@ export class SimHud {
 
     this.slipBadgeEl.classList.toggle('hidden', !physics.isSlipping);
     this.interlockBadgeEl.classList.toggle('hidden', !physics.tractionInterlock);
-    this.interlockBadgeEl.textContent = controls.emergency ? 'EMRG' : 'DOOR';
+    this.interlockBadgeEl.textContent = controls.emergency ? tr.emrgBadge : tr.doorLockBadge;
 
     // 4. Signal & Pneumatic Brake Gauges
     if (sigState.nextSignal) {
@@ -331,7 +377,7 @@ export class SimHud {
           : `${Math.round(sigState.nextSignal.distanceM)} m`;
     } else {
       this.sigLampEl.className = 'sig-lamp red';
-      this.sigDistEl.textContent = 'END';
+      this.sigDistEl.textContent = tr.endLabel;
     }
 
     this.bpValEl.textContent = physics.brakePipeBar.toFixed(1);
@@ -339,10 +385,10 @@ export class SimHud {
     this.bpBarEl.style.width = `${Math.max(0, Math.min(100, (physics.brakePipeBar / 5.0) * 100))}%`;
     this.bcBarEl.style.width = `${Math.max(0, Math.min(100, (physics.brakeCylinderBar / 3.8) * 100))}%`;
 
-    // 5. AWS / PZB Alert Banner
+    // 5. AWS / KVB Alert Banner
     if (sigState.aws.active) {
       this.awsBannerEl.classList.remove('hidden');
-      this.awsReasonEl.textContent = `${sigState.aws.reason} · TAP / [F]`;
+      this.awsReasonEl.textContent = `${sigState.aws.reason} · ${tr.awsTapSuffix}`;
       this.awsBarEl.style.width = `${Math.max(0, (sigState.aws.timerSec / sigState.aws.maxTimerSec) * 100)}%`;
     } else {
       this.awsBannerEl.classList.add('hidden');
@@ -353,14 +399,14 @@ export class SimHud {
     this.boardingBannerEl.classList.toggle('hidden', !showBoarding);
     if (showBoarding) {
       if (physics.doorState === 'closed' && !sigState.readyToDepart) {
-        this.boardingTextEl.textContent = `AT ${targetSt.name.toUpperCase()} · TAP DOORS TO BOARD`;
+        this.boardingTextEl.textContent = tr.boardingTapDoors(targetName.toUpperCase());
         this.boardingFillEl.style.width = '0%';
       } else if (sigState.readyToDepart) {
-        this.boardingTextEl.textContent = `BOARDING COMPLETE · CLOSE DOORS & DEPART`;
+        this.boardingTextEl.textContent = tr.boardingCompleteBanner;
         this.boardingFillEl.style.width = '100%';
       } else {
         const pct = Math.round(sigState.boardingProgress * 100);
-        this.boardingTextEl.textContent = `BOARDING PASSENGERS · ${pct}%`;
+        this.boardingTextEl.textContent = tr.boardingProgress(pct);
         this.boardingFillEl.style.width = `${pct}%`;
       }
     }
@@ -377,15 +423,16 @@ export class SimHud {
     }
 
     // 8. Top Bar Button States
-    (this.camBtnEl.querySelector('#hud-cam-val') as HTMLElement).textContent = camMode.toUpperCase();
-    (this.lightBtnEl.querySelector('#hud-light-val') as HTMLElement).textContent =
-      controls.headlights === 2 ? 'HI' : controls.headlights === 1 ? 'DIM' : 'OFF';
+    (this.camBtnEl.querySelector('#hud-cam-val') as HTMLElement).textContent = tr.camModes[camMode];
+    (this.lightBtnEl.querySelector('#hud-light-val') as HTMLElement).textContent = tr.lightModes[controls.headlights];
     this.lightBtnEl.classList.toggle('active', controls.headlights > 0);
 
-    (this.wiperBtnEl.querySelector('#hud-wiper-val') as HTMLElement).textContent = controls.wipers ? 'ON' : 'OFF';
+    (this.wiperBtnEl.querySelector('#hud-wiper-val') as HTMLElement).textContent = controls.wipers
+      ? tr.wiperOn
+      : tr.wiperOff;
     this.wiperBtnEl.classList.toggle('active', controls.wipers);
 
-    this.muteBtnEl.textContent = muted ? 'MUTE' : 'SND';
+    this.muteBtnEl.textContent = muted ? tr.soundMuted : tr.soundOn;
     this.muteBtnEl.classList.toggle('muted', muted);
 
     // 9. Draw live 2.2 km Track Elevation, Structures & Speed Profile Mini-Map
@@ -406,7 +453,6 @@ export class SimHud {
     const startSample = this.route.spline.sampleAt(currentS);
     const baseElev = startSample.elevationASL;
 
-    // Subtle horizontal baseline
     ctx.strokeStyle = 'rgba(255,255,255,0.08)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -414,7 +460,6 @@ export class SimHud {
     ctx.lineTo(w, h * 0.68);
     ctx.stroke();
 
-    // Draw elevation terrain ribbon ahead
     ctx.beginPath();
     ctx.moveTo(0, h);
     const steps = 44;
@@ -435,7 +480,6 @@ export class SimHud {
     ctx.fillStyle = grad;
     ctx.fill();
 
-    // Crisp track grade line
     ctx.beginPath();
     for (let i = 0; i <= steps; i++) {
       const ds = (i / steps) * lookaheadM;
@@ -450,7 +494,6 @@ export class SimHud {
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // Highlight tunnel & viaduct spans along top strip
     for (const st of this.route.structures) {
       if (st.sEnd < currentS || st.sStart > currentS + lookaheadM) continue;
       const x0 = Math.max(0, ((st.sStart - currentS) / lookaheadM) * w);
@@ -464,7 +507,6 @@ export class SimHud {
       ctx.fillRect(x0, 3, Math.max(3, x1 - x0), 3.5);
     }
 
-    // Plot upcoming stations with non-clipping readable labels
     ctx.font = '600 9px "JetBrains Mono", monospace';
     for (const st of this.route.stations) {
       const ds = st.sStop - currentS;
@@ -477,7 +519,7 @@ export class SimHud {
       ctx.lineTo(x, h - 4);
       ctx.stroke();
 
-      const label = st.name.toUpperCase();
+      const label = getStationName(st).toUpperCase();
       const textW = ctx.measureText(label).width;
       const lx = Math.max(14, Math.min(w - textW - 6, x - textW * 0.5));
       ctx.fillStyle = 'rgba(11, 16, 22, 0.82)';
@@ -486,7 +528,6 @@ export class SimHud {
       ctx.fillText(label, lx, 18);
     }
 
-    // Plot upcoming signals as colored dots
     for (const sig of this.route.signals) {
       const ds = sig.s - currentS;
       if (ds < 0 || ds > lookaheadM) continue;
@@ -498,17 +539,16 @@ export class SimHud {
       ctx.fill();
     }
 
-    // Plot whistle boards ("P")
     ctx.font = '700 10px "Space Grotesk", sans-serif';
+    const wbChar = t().whistleBoardLetter;
     for (const wb of this.route.whistleBoards) {
       const ds = wb.s - currentS;
       if (ds < 0 || ds > lookaheadM) continue;
       const x = (ds / lookaheadM) * w;
       ctx.fillStyle = '#f4f5f7';
-      ctx.fillText('P', Math.max(12, Math.min(w - 12, x - 3)), h - 16);
+      ctx.fillText(wbChar, Math.max(12, Math.min(w - 12, x - 3)), h - 16);
     }
 
-    // Player train marker at left edge
     ctx.fillStyle = '#e03b2d';
     ctx.beginPath();
     ctx.arc(6, h * 0.68, 4.2, 0, Math.PI * 2);

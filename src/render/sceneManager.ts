@@ -16,6 +16,7 @@ import { buildAlpineExpressTrain } from './trainBuilder.ts';
 import type { ArticulatedTrain } from './trainBuilder.ts';
 import { buildLocomotiveCab } from './cabBuilder.ts';
 import type { LocomotiveCab } from './cabBuilder.ts';
+import { getLang } from '../i18n.ts';
 
 export class SceneManager {
   readonly renderer: THREE.WebGLRenderer;
@@ -79,8 +80,8 @@ export class SceneManager {
   loadScenarioEnvironment(scenario: ScenarioDef): void {
     this.skyWeather.applyScenario(scenario);
 
-    // Rebuild static world meshes only when weather biome changes (snow/rain/clear)
-    const biomeKey = scenario.weather;
+    // Rebuild static world meshes when weather biome OR language (3D signage) changes
+    const biomeKey = `${scenario.weather}:${getLang()}`;
     if (this.currentWeatherBuilt !== biomeKey) {
       if (this.world) {
         this.scene.remove(this.world.root);

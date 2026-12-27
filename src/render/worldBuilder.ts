@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { SignalAspect, WeatherPreset } from '../types.ts';
 import type { RouteData } from '../core/route.ts';
+import { getStationName, t } from '../i18n.ts';
 import {
   createPlatformTexture,
   createRailwayMarkerTexture,
@@ -817,7 +818,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     }
 
     // Station Nameplates (facing approaching trains & platform)
-    const signTex = createStationSignTexture(st.name, st.elevationASL);
+    const signTex = createStationSignTexture(getStationName(st), st.elevationASL, t().elevationUnit3D);
     const signMat = new THREE.MeshStandardMaterial({
       map: signTex,
       emissiveMap: signTex,
@@ -1001,8 +1002,8 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     }
   }
 
-  // Whistle Boards ("P")
-  const whistleTex = createRailwayMarkerTexture('P');
+  // Whistle Boards ("S" in FR / "P" in EN)
+  const whistleTex = createRailwayMarkerTexture(t().whistleBoardLetter);
   disposables.push(whistleTex);
   for (const wb of route.whistleBoards) {
     placeTrackBoard(route, wb.s, whistleTex, 2.25, 2.2, steelMat, root, disposables);

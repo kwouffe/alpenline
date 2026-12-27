@@ -1,46 +1,43 @@
-# AlpenLine — 3D Alpine Railway Simulator
+# AlpenLine — Simulateur Ferroviaire Alpin 3D
 
-A high-craft 3D railway simulator built for desktop and mobile browsers, featuring civil-engineering track alignment, 120 Hz longitudinal & pneumatic rail physics, dynamic European signaling, procedural 3D scenery, and real-time Web Audio traction synthesis.
+Simulateur ferroviaire 3D conçu pour mobile et ordinateur dans le navigateur, doté d'une géométrie de voie de génie civil, d'une physique longitudinale et pneumatique à 120 Hz, d'une signalisation dynamique, d'un monde alpin procédural en 3D et d'un synthétiseur sonore Web Audio temps réel.
 
-**Live Playable App:** https://kwouffe.github.io/alpenline/
+**Jouer en ligne (FR / EN) :** https://kwouffe.github.io/alpenline/
 
 ---
 
-## Highlights
+## Points forts
 
-- **Civil-Engineering 3D Track Spline (`src/core/spline.ts`)**
-  - Separates horizontal alignment (tangents, quintic clothoid transition spirals, and circular curves) from vertical profile (constant grades and parabolic vertical curves), parameterized by exact arc length (`11.25 km` corridor).
-  - Realistic inward superelevation (cant up to `5.8°`) on curves and guaranteed dead-flat `0.0%` grades through all 5 station platforms.
-- **120 Hz Authentic Rail Physics (`src/core/physics.ts`)**
-  - Modeled on a 222-ton European 4-car InterCity consist (Re 460 / Vectron-class 6.4 MW electric locomotive + 3 panoramic coaches).
-  - Davis aerodynamic & rolling resistance, gradient force (`+2.8%` Alpine climbs and `-2.6%` descents), curve resistance, wheel-rail adhesion & wheelslip with `SAND` recovery, regenerative dynamic braking (kWh tracking), and a Westinghouse indirect air brake system (Main Reservoir, Brake Pipe propagation lag, Brake Cylinder build-up/release, and automatic compressor cycle).
-  - Secondary coil spring-damper cab suspension excited by track roughness, uncompensated lateral curve acceleration, and rail-joint impulses.
-- **Dynamic Signaling, Safety & Dispatch (`src/core/signaling.ts`)**
-  - Live trackside signals (Green / Amber / Red) with dynamic block clearing, AWS/PZB magnetic induction alerts with acknowledgment watchdog, SPAD automatic emergency intervention, speed limit zones & advance warning triangles, whistle boards (`P`), door traction interlock, passenger boarding, oncoming AI InterCity traffic, and an end-of-run 5-pillar performance debrief with an SVG speed-vs-distance telemetry chart.
-- **Procedural 3D World & Cab (`src/render/`)**
-  - Zero external image/audio/model assets: procedural Canvas2D PBR textures (ballast/sleepers, granite masonry, concrete tunnel lining, Swiss signage, coach livery), Rayleigh/Mie atmospheric sky shader, diagonal rain streaks & soft snow particles, dual steel rails, overhead catenary portals & wires, steel truss river bridge, Landwasser-style curved stone viaducts, avalanche snow-shed gallery, 1.04 km illuminated summit tunnel, 5 distinct station architectures, animated level crossings, and a 1st-person 3D locomotive cab with animated throttle/brake levers and dual windshield wipers.
-- **Procedural Web Audio Synthesizer (`src/audio/soundEngine.ts`)**
-  - Real-time EuroSprinter / Taurus stepping three-phase traction inverter harmonics, speed-proportional rail rolling bed, steel bridge hollow resonance, tunnel booming acoustics, double-axle rail-joint impulses, curve flange squeal, twin-tone Alpine air horn, Westinghouse air brake venting hiss, compressor hum, AWS/door chimes, and oncoming train Doppler whoosh.
-- **Mobile-First & Desktop Ergonomics (`src/ui/`)**
-  - Simultaneous multi-touch vertical Power/Dynamic and Air Brake levers with haptic detents, responsive portrait & landscape phone layouts with safe-area insets, touch-drag cab look / camera orbit, adaptive DPR quality presets (`HIGH` / `MEDIUM` / `ECO 60FPS`), and full desktop keyboard support.
+- **Interface française intégrale (+ bascule FR / EN instantanée)** (`src/i18n.ts`)
+  - Terminologie ferroviaire francophone authentique : Conduite Générale (`CG`), Cylindres de Frein (`CF`), contrôle de signal `KVB`, pancartes Siffler `S`, repères d'arrêt `H`, noms de gares alpines (`Val-de-Thal`, `Pont-du-Torrent`, `Rochefalaise`, `Col-du-Glacier`, `Rive-du-Lac`) y compris sur les panneaux 3D le long de la ligne.
+- **Tracé de voie de génie civil (`src/core/spline.ts`)**
+  - Séparation de l'alignement horizontal (alignements droits, raccordements clothoïdes, courbes circulaires) et du profil en long (pentes constantes et courbes verticales paraboliques) sur un corridor alpin double voie de **11,25 km**.
+  - Dévers réaliste jusqu'à `5,8°` en courbe et paliers strictement plats (`0,0 %`) dans les 5 gares.
+- **Physique ferroviaire 120 Hz (`src/core/physics.ts`)**
+  - Rame InterCity européenne de 222 t (locomotive électrique Bo'Bo' de 6,4 MW + 3 voitures panoramiques).
+  - Résistance à l'avancement de Davis, effort de gravité en rampe (`+2,8 %`) et pente (`-2,6 %`), résistance en courbe, adhérence roue-rail & patinage avec récupération au `SABLE`, freinage rhéostatique / récupératif (suivi kWh), et frein pneumatique indirect Westinghouse (Réservoir Principal, propagation `CG`, remplissage `CF`, compresseur cyclique).
+- **Signalisation, trafic IA & débriefing (`src/core/signaling.ts`)**
+  - Signaux lumineux 3D dynamiques (Vert / Jaune / Rouge), avertissements `KVB / SIGNAL` avec acquittement, freinage d'urgence automatique sur franchissement carré, pancartes Siffler `S`, passages à niveau animés, train IA croiseur à effet Doppler, et rapport final noté sur 1 000 pts avec courbe SVG vitesse/distance.
+- **Audio procédural Web Audio (`src/audio/soundEngine.ts`)**
+  - Synthèse temps réel sans fichiers audio externes : onduleur de traction triphasé à paliers mélodiques (type Taurus / EuroSprinter), roulement sur rail, résonance des ponts métalliques et tunnels, chocs de joints de rail, crissement de boudins en courbe, sifflet biton alpin, échappement pneumatique, compresseur et effet Doppler au croisement.
 
-## Controls
+## Commandes
 
-| Action | Mobile / Touch | Desktop Keyboard |
+| Action | Mobile / Tactile | Clavier (AZERTY / QWERTY) |
 | :--- | :--- | :--- |
-| Power / Dynamic Brake | Left vertical rail | `W` / `S` or `↑` / `↓` (`0` = Coast) |
-| Indirect Air Brake | Right vertical rail | `D` (Apply) / `A` (Release) or `→` / `←` |
-| Dual-Tone Air Horn | Hold `HORN` | Hold `Space` or `H` |
-| Station Doors | Tap `DOORS` | `O` |
-| Rail Sander | Hold `SAND` | Hold `X` |
-| Acknowledge AWS / PZB | Tap alert banner | `F` or `Enter` |
-| Switch Camera (`CAB / CHASE / DRONE / NOSE`) | Tap `CAM` | `V` |
-| Headlights / Wipers | Tap `LGT` / `WPR` | `L` / `R` |
-| Emergency Brake | Tap `EMRG` | `E` |
-| Cab Look / Orbit | Drag anywhere on sky/canvas | Click & drag canvas |
-| Pause & Settings | Tap `MENU` | `Esc` or `P` |
+| Traction / Frein dynamique | Levier vertical gauche | `Z`/`W` et `S` ou `↑`/`↓` (`0` = Roue libre) |
+| Frein pneumatique (Air) | Levier vertical droit | `D` (Serrer) / `Q`/`A` (Desserrer) ou `→`/`←` |
+| Sifflet biton | Maintenir `SIFFLET` | Maintenir `Espace` ou `H` |
+| Portes voyageurs | Toucher `PORTES` | `O` |
+| Sablage (anti-patinage) | Maintenir `SABLE` | Maintenir `X` |
+| Acquitter signal KVB | Toucher la bannière | `F` ou `Entrée` |
+| Caméra (`CAB / SUIVI / DRONE / NEZ`) | Toucher `CAM` | `V` |
+| Phares / Essuie-glaces | Toucher `FEUX` / `ESS.` | `L` / `R` |
+| Freinage d'urgence (FU) | Toucher `URG.` | `E` |
+| Regarder / Orbite caméra | Glisser sur la vue 3D | Cliquer-glisser sur la vue 3D |
+| Pause & Paramètres | Toucher `MENU` | `Échap` ou `P` |
 
-## Local Development
+## Développement local
 
 ```bash
 npm install

@@ -1,4 +1,5 @@
 import type { QualityPreset, RunScoreSummary } from '../types.ts';
+import type { Lang } from '../i18n.ts';
 
 export interface SavedScenarioBest {
   bestScore: number;
@@ -7,6 +8,7 @@ export interface SavedScenarioBest {
 }
 
 export interface UserPreferences {
+  lang: Lang;
   quality: QualityPreset;
   volume: number;
   muted: boolean;
@@ -21,6 +23,7 @@ interface PersistedData {
 }
 
 const DEFAULT_PREFS: UserPreferences = {
+  lang: 'fr',
   quality: 'high',
   volume: 0.72,
   muted: false,

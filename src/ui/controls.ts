@@ -1,4 +1,5 @@
 import type { SignalingState, TrainControls, TrainPhysicsState } from '../types.ts';
+import { t } from '../i18n.ts';
 
 export interface ControlCallbacks {
   onLeverDetent: () => void;
@@ -13,13 +14,16 @@ export interface ControlCallbacks {
 
 /**
  * Ergonomic Multi-Touch Mobile + Desktop Cab Controls.
- * - Left thumb rail: Combined Power (+1.0) / Coast (0) / Dynamic Brake (-1.0) with detent haptics
- * - Right thumb rail: Westinghouse Indirect Air Brake (0.0 REL .. 1.0 FULL)
- * - Right thumb tactile cluster: HORN (hold), DOORS, SAND (hold), EMRG
- * - Full Desktop keyboard shortcuts (W/S power, A/D brake, Space horn, O doors, X sand, F AWS, L lights, R wipers, V cam, E emrg, Esc/P pause)
+ * Fully localized in French (default) and English with instant language updates.
  */
 export class CabControlsUI {
   readonly root: HTMLElement;
+
+  private powerTitleEl!: HTMLElement;
+  private coastBtnEl!: HTMLButtonElement;
+  private brakeTitleEl!: HTMLElement;
+  private releaseBtnEl!: HTMLButtonElement;
+  private brakeTickRelEl!: HTMLElement;
 
   private powerRailEl!: HTMLElement;
   private powerThumbEl!: HTMLElement;
@@ -54,16 +58,17 @@ export class CabControlsUI {
     this.bindElements();
     this.bindPointerLevers();
     this.bindKeyboard();
+    this.applyLanguage();
   }
 
   private buildMarkup(): string {
     return `
-      <div class="lever-dock dock-left" aria-label="Power and Dynamic Brake Lever">
+      <div class="lever-dock dock-left" aria-label="Levier Traction et Frein Dynamique">
         <div class="lever-header">
-          <span class="lever-title">PWR / DYN</span>
-          <span class="lever-readout hud-mono" id="ctrl-power-val">COAST</span>
+          <span class="lever-title" id="ctrl-power-title">TRAC / DYN</span>
+          <span class="lever-readout hud-mono" id="ctrl-power-val">LIBRE</span>
         </div>
-        <div class="lever-rail power-rail" id="ctrl-power-rail" role="slider" aria-label="Power and Dynamic Brake" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0">
+        <div class="lever-rail power-rail" id="ctrl-power-rail" role="slider" aria-label="Traction" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0">
           <div class="rail-ticks">
             <span>MAX</span>
             <span>P3</span>
@@ -78,37 +83,37 @@ export class CabControlsUI {
             <span class="thumb-grip"></span>
           </div>
         </div>
-        <button type="button" class="lever-quick-btn" id="ctrl-coast-btn">COAST [0]</button>
+        <button type="button" class="lever-quick-btn" id="ctrl-coast-btn">LIBRE [0]</button>
       </div>
 
-      <div class="lever-dock dock-right" aria-label="Air Brake and Cab Actions">
+      <div class="lever-dock dock-right" aria-label="Frein pneumatique et commandes">
         <div class="action-cluster">
           <button type="button" class="cab-btn btn-horn" id="ctrl-btn-horn">
-            <span class="btn-main">HORN</span>
-            <span class="btn-sub">HOLD</span>
+            <span class="btn-main" id="ctrl-horn-main">SIFFLET</span>
+            <span class="btn-sub" id="ctrl-horn-sub">MAINT.</span>
           </button>
           <button type="button" class="cab-btn btn-doors" id="ctrl-btn-doors">
-            <span class="btn-main">DOORS</span>
-            <span class="btn-sub" id="ctrl-doors-sub">CLOSED</span>
+            <span class="btn-main" id="ctrl-doors-main">PORTES</span>
+            <span class="btn-sub" id="ctrl-doors-sub">FERM.</span>
           </button>
           <button type="button" class="cab-btn btn-sand" id="ctrl-btn-sand">
-            <span class="btn-main">SAND</span>
+            <span class="btn-main" id="ctrl-sand-main">SABLE</span>
             <span class="btn-sub" id="ctrl-sand-sub">100%</span>
           </button>
           <button type="button" class="cab-btn btn-emrg" id="ctrl-btn-emrg">
-            <span class="btn-main">EMRG</span>
-            <span class="btn-sub" id="ctrl-emrg-sub">ARMED</span>
+            <span class="btn-main" id="ctrl-emrg-main">URG.</span>
+            <span class="btn-sub" id="ctrl-emrg-sub">ARRÊT</span>
           </button>
         </div>
 
         <div class="brake-column">
           <div class="lever-header">
-            <span class="lever-title">AIR BRAKE</span>
+            <span class="lever-title" id="ctrl-brake-title">FREIN AIR</span>
             <span class="lever-readout hud-mono" id="ctrl-brake-val">35%</span>
           </div>
-          <div class="lever-rail brake-rail" id="ctrl-brake-rail" role="slider" aria-label="Air Brake" aria-valuemin="0" aria-valuemax="100" aria-valuenow="35">
+          <div class="lever-rail brake-rail" id="ctrl-brake-rail" role="slider" aria-label="Frein pneumatique" aria-valuemin="0" aria-valuemax="100" aria-valuenow="35">
             <div class="rail-ticks">
-              <span>REL</span>
+              <span id="ctrl-tick-rel">DESS</span>
               <span>MIN</span>
               <span>SRV</span>
               <span>MAX</span>
@@ -118,7 +123,7 @@ export class CabControlsUI {
               <span class="thumb-grip"></span>
             </div>
           </div>
-          <button type="button" class="lever-quick-btn" id="ctrl-rel-btn">RELEASE</button>
+          <button type="button" class="lever-quick-btn" id="ctrl-rel-btn">DESSERRER</button>
         </div>
       </div>
     `;
@@ -126,6 +131,12 @@ export class CabControlsUI {
 
   private bindElements(): void {
     const q = <T extends HTMLElement>(sel: string): T => this.root.querySelector(sel) as T;
+    this.powerTitleEl = q('#ctrl-power-title');
+    this.coastBtnEl = q('#ctrl-coast-btn');
+    this.brakeTitleEl = q('#ctrl-brake-title');
+    this.releaseBtnEl = q('#ctrl-rel-btn');
+    this.brakeTickRelEl = q('#ctrl-tick-rel');
+
     this.powerRailEl = q('#ctrl-power-rail');
     this.powerThumbEl = q('#ctrl-power-thumb');
     this.powerFillEl = q('#ctrl-power-fill');
@@ -141,14 +152,14 @@ export class CabControlsUI {
     this.sandBtnEl = q('#ctrl-btn-sand');
     this.emrgBtnEl = q('#ctrl-btn-emrg');
 
-    q('#ctrl-coast-btn').addEventListener('click', () => {
+    this.coastBtnEl.addEventListener('click', () => {
       this.cb.onUserInteract();
       this.controls.powerLever = 0;
       this.triggerHaptic(10);
       this.cb.onLeverDetent();
     });
 
-    q('#ctrl-rel-btn').addEventListener('click', () => {
+    this.releaseBtnEl.addEventListener('click', () => {
       this.cb.onUserInteract();
       this.controls.airBrakeLever = 0;
       if (this.controls.emergency) this.controls.emergency = false;
@@ -156,7 +167,6 @@ export class CabControlsUI {
       this.cb.onLeverDetent();
     });
 
-    // Holdable HORN button (pointer events work seamlessly on mobile touch & mouse)
     const setHorn = (on: boolean) => {
       this.cb.onUserInteract();
       this.controls.horn = on;
@@ -171,7 +181,6 @@ export class CabControlsUI {
     this.hornBtnEl.addEventListener('pointerup', () => setHorn(false));
     this.hornBtnEl.addEventListener('pointercancel', () => setHorn(false));
 
-    // Holdable SAND button
     const setSand = (on: boolean) => {
       this.cb.onUserInteract();
       this.controls.sander = on;
@@ -186,14 +195,12 @@ export class CabControlsUI {
     this.sandBtnEl.addEventListener('pointerup', () => setSand(false));
     this.sandBtnEl.addEventListener('pointercancel', () => setSand(false));
 
-    // DOORS toggle
     this.doorsBtnEl.addEventListener('click', () => {
       this.cb.onUserInteract();
       this.triggerHaptic(12);
       this.cb.onToggleDoors();
     });
 
-    // EMERGENCY brake toggle/latch
     this.emrgBtnEl.addEventListener('click', () => {
       this.cb.onUserInteract();
       this.controls.emergency = !this.controls.emergency;
@@ -209,13 +216,25 @@ export class CabControlsUI {
     });
   }
 
+  applyLanguage(): void {
+    const tr = t();
+    this.powerTitleEl.textContent = tr.powerTitle;
+    this.coastBtnEl.textContent = tr.coastBtn;
+    this.brakeTitleEl.textContent = tr.airBrakeTitle;
+    this.releaseBtnEl.textContent = tr.releaseBtn;
+    this.brakeTickRelEl.textContent = tr.releaseLabel.replace('.', '');
+    (this.root.querySelector('#ctrl-horn-main') as HTMLElement).textContent = tr.hornBtn;
+    (this.root.querySelector('#ctrl-horn-sub') as HTMLElement).textContent = tr.hornSub;
+    (this.root.querySelector('#ctrl-doors-main') as HTMLElement).textContent = tr.doorsBtn;
+    (this.root.querySelector('#ctrl-sand-main') as HTMLElement).textContent = tr.sandBtn;
+    (this.root.querySelector('#ctrl-emrg-main') as HTMLElement).textContent = tr.emrgBtn;
+  }
+
   private bindPointerLevers(): void {
     const updatePowerFromClientY = (clientY: number) => {
       const rect = this.powerRailEl.getBoundingClientRect();
       const normTop = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
-      // Top = +1.0 (Max Power), Middle = 0.0 (Coast), Bottom = -1.0 (Max Dynamic Brake)
       let val = 1 - normTop * 2;
-      // Gentle magnetic center detent around Coast (0)
       if (Math.abs(val) < 0.075) val = 0;
       this.controls.powerLever = Math.max(-1, Math.min(1, val));
 
@@ -245,7 +264,6 @@ export class CabControlsUI {
     this.powerRailEl.addEventListener('pointerup', endPower);
     this.powerRailEl.addEventListener('pointercancel', endPower);
 
-    // Air Brake vertical rail: Top = 0.0 (Release), Bottom = 1.0 (Full Service)
     const updateBrakeFromClientY = (clientY: number) => {
       const rect = this.brakeRailEl.getBoundingClientRect();
       let val = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
@@ -335,9 +353,10 @@ export class CabControlsUI {
     });
   }
 
-  /** Process smooth continuous desktop keyboard inputs (W/S throttle, D/A brake) */
+  /** Process smooth continuous desktop keyboard inputs (supports both AZERTY Z/Q/S/D and QWERTY W/A/S/D!) */
   processKeyboard(dt: number): void {
     const rate = 0.85 * dt;
+    // KeyW maps physically to Z on AZERTY and W on QWERTY!
     if (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp')) {
       this.controls.powerLever = Math.min(1, this.controls.powerLever + rate);
     }
@@ -347,6 +366,7 @@ export class CabControlsUI {
     if (this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight')) {
       this.controls.airBrakeLever = Math.min(1, this.controls.airBrakeLever + rate);
     }
+    // KeyA maps physically to Q on AZERTY and A on QWERTY!
     if (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft')) {
       this.controls.airBrakeLever = Math.max(0, this.controls.airBrakeLever - rate);
       if (this.controls.airBrakeLever < 0.8 && this.controls.emergency) {
@@ -365,9 +385,11 @@ export class CabControlsUI {
   }
 
   syncVisuals(physics: TrainPhysicsState, sigState: SignalingState): void {
+    const tr = t();
+
     // 1. Power / Dynamic lever thumb & fill
-    const p = this.controls.powerLever; // -1 .. +1
-    const pTopPct = (1 - p) * 50; // +1 -> 0%, 0 -> 50%, -1 -> 100%
+    const p = this.controls.powerLever;
+    const pTopPct = (1 - p) * 50;
     this.powerThumbEl.style.top = `${pTopPct}%`;
     if (p >= 0) {
       this.powerFillEl.style.top = `${pTopPct}%`;
@@ -379,7 +401,7 @@ export class CabControlsUI {
       this.powerFillEl.className = 'rail-fill power-fill is-dyn';
     }
     this.powerValEl.textContent =
-      Math.abs(p) < 0.03 ? 'COAST' : p > 0 ? `P ${Math.round(p * 100)}%` : `DYN ${Math.round(-p * 100)}%`;
+      Math.abs(p) < 0.03 ? tr.coastLabel : p > 0 ? `P ${Math.round(p * 100)}%` : `DYN ${Math.round(-p * 100)}%`;
 
     // 2. Air Brake lever thumb & fill
     const b = this.controls.emergency ? 1.0 : this.controls.airBrakeLever;
@@ -387,9 +409,9 @@ export class CabControlsUI {
     this.brakeFillEl.style.top = '0%';
     this.brakeFillEl.style.height = `${b * 100}%`;
     this.brakeValEl.textContent = this.controls.emergency
-      ? 'EMRG'
+      ? tr.emrgShort
       : b < 0.03
-        ? 'REL'
+        ? tr.releaseLabel
         : `${Math.round(b * 100)}%`;
 
     // 3. Action button dynamic cues
@@ -406,21 +428,15 @@ export class CabControlsUI {
     this.doorsBtnEl.classList.toggle('cue-ready', doorCue);
     this.doorsBtnEl.classList.toggle('active-open', physics.doorState !== 'closed');
     (this.doorsBtnEl.querySelector('#ctrl-doors-sub') as HTMLElement).textContent =
-      physics.doorState === 'open'
-        ? 'OPEN'
-        : physics.doorState === 'opening'
-          ? 'OPENING'
-          : physics.doorState === 'closing'
-            ? 'CLOSING'
-            : 'CLOSED';
+      tr.doorStates[physics.doorState];
 
     this.sandBtnEl.classList.toggle('cue-warn', physics.isSlipping);
     (this.sandBtnEl.querySelector('#ctrl-sand-sub') as HTMLElement).textContent = `${Math.round(physics.sandLevel * 100)}%`;
 
     this.emrgBtnEl.classList.toggle('latched', this.controls.emergency);
     (this.emrgBtnEl.querySelector('#ctrl-emrg-sub') as HTMLElement).textContent = this.controls.emergency
-      ? 'RESET'
-      : 'STOP';
+      ? tr.emrgReset
+      : tr.emrgStop;
   }
 
   private triggerHaptic(ms: number): void {
@@ -428,7 +444,7 @@ export class CabControlsUI {
       try {
         navigator.vibrate(ms);
       } catch {
-        // Ignore browsers blocking vibrate before user gesture
+        // Ignore
       }
     }
   }

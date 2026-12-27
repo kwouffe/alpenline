@@ -14,12 +14,17 @@ import { SimHud } from './ui/hud.ts';
 import { CabControlsUI } from './ui/controls.ts';
 import { MenusUI } from './ui/menus.ts';
 import { loadPreferences, recordScenarioRun, savePreferences } from './ui/storage.ts';
+import { setLang, t } from './i18n.ts';
+import type { Lang } from './i18n.ts';
 
 type AppMode = 'menu' | 'playing' | 'paused' | 'debrief';
 
 function bootstrap(): void {
   const canvas = document.getElementById('sim-canvas') as HTMLCanvasElement;
   const uiRoot = document.getElementById('ui-root') as HTMLElement;
+
+  const prefs = loadPreferences();
+  setLang(prefs.lang);
 
   const route = createAlpineRoute();
   const physicsEngine = new RailPhysicsEngine();
@@ -28,7 +33,6 @@ function bootstrap(): void {
   const sound = new RailwaySoundEngine();
   const sceneMgr = new SceneManager(canvas, route);
 
-  const prefs = loadPreferences();
   sceneMgr.applyQuality(prefs.quality);
   sound.setVolume(prefs.volume);
   sound.setMuted(prefs.muted);
@@ -46,7 +50,7 @@ function bootstrap(): void {
     sound.unlock();
     if (Math.abs(physics.speedKmh) > 0.8) {
       sigState.recentEvent = {
-        text: 'Come to a full stop before opening doors',
+        text: t().evStopBeforeDoors,
         tone: 'warn',
         id: Math.floor(performance.now()),
       };
@@ -109,7 +113,6 @@ function bootstrap(): void {
 
     const freshControls = createInitialControls();
     Object.assign(controls, freshControls);
-    // Auto-activate wipers in storm rain, full high-beams at night
     controls.wipers = scenario.weather === 'rain';
     controls.headlights = scenario.weather === 'night' || scenario.weather === 'rain' ? 2 : 1;
 
@@ -164,6 +167,17 @@ function bootstrap(): void {
     onUserInteract: () => sound.unlock(),
   });
 
+  const handleLanguageChange = (nextLang: Lang) => {
+    setLang(nextLang);
+    savePreferences({ lang: nextLang });
+    hud.applyLanguage();
+    cabControls.applyLanguage();
+    hud.update(physics, controls, sigState, activeScenario, sceneMgr.cameraMode, sound.isMuted());
+    cabControls.syncVisuals(physics, sigState);
+    menus.refreshLanguage();
+    sceneMgr.loadScenarioEnvironment(activeScenario);
+  };
+
   const menus = new MenusUI(prefs, {
     onSelectPreviewScenario: (sc) => {
       activeScenario = sc;
@@ -181,6 +195,7 @@ function bootstrap(): void {
       sound.setVolume(v);
       savePreferences({ volume: v });
     },
+    onChangeLanguage: handleLanguageChange,
   });
 
   uiRoot.appendChild(hud.root);
