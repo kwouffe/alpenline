@@ -31,50 +31,110 @@ function mulberry32(seed: number): () => number {
 }
 
 /**
- * Procedural dual-track ballast + concrete sleeper texture.
+ * Convert a grayscale heightfield canvas into a true RGB tangent-space Normal Map using a 3x3 Sobel filter.
+ * Dramatically elevates surface micro-relief under directional sunlight & PBR IBL reflections!
+ */
+function heightCanvasToNormalMap(
+  heightCanvas: HTMLCanvasElement,
+  strength = 2.4,
+  repeatX = 1,
+  repeatY = 1
+): THREE.CanvasTexture {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const srcCtx = heightCanvas.getContext('2d')!;
+  const src = srcCtx.getImageData(0, 0, w, h).data;
+
+  const { canvas: nCanvas, ctx: nCtx } = makeCanvas(w, h);
+  const dstImg = nCtx.createImageData(w, h);
+  const dst = dstImg.data;
+
+  const sample = (x: number, y: number): number => {
+    const wx = ((x % w) + w) % w;
+    const wy = ((y % h) + h) % h;
+    return src[(wy * w + wx) * 4] / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+
+      const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const dz = 1.0;
+      const invLen = 1 / Math.hypot(dx, dy, dz);
+
+      const idx = (y * w + x) * 4;
+      dst[idx] = Math.round(((-dx * invLen) * 0.5 + 0.5) * 255);
+      dst[idx + 1] = Math.round(((dy * invLen) * 0.5 + 0.5) * 255);
+      dst[idx + 2] = Math.round(((dz * invLen) * 0.5 + 0.5) * 255);
+      dst[idx + 3] = 255;
+    }
+  }
+  nCtx.putImageData(dstImg, 0, 0);
+  return configureTexture(new THREE.CanvasTexture(nCanvas), repeatX, repeatY, false);
+}
+
+/**
+ * Procedural dual-track ballast + concrete sleeper texture with true Normal Map & Roughness Map.
  * U spans across single track width (~3.4m), V runs along track (~2.4m = 4 sleepers).
  */
-export function createTrackBedTexture(snowy = false): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+export function createTrackBedTexture(snowy = false): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} {
   const w = 512;
   const h = 512;
   const { canvas, ctx } = makeCanvas(w, h);
   const { canvas: bCanvas, ctx: bCtx } = makeCanvas(w, h);
+  const { canvas: rCanvas, ctx: rCtx } = makeCanvas(w, h);
   const rand = mulberry32(4211);
 
   // Base crushed granite ballast fill
-  ctx.fillStyle = snowy ? '#8e98a3' : '#585652';
+  ctx.fillStyle = snowy ? '#8e98a3' : '#52504c';
   ctx.fillRect(0, 0, w, h);
-  bCtx.fillStyle = '#555555';
+  bCtx.fillStyle = '#484848';
   bCtx.fillRect(0, 0, w, h);
+  rCtx.fillStyle = snowy ? '#d8d8d8' : '#ebebeb';
+  rCtx.fillRect(0, 0, w, h);
 
-  // Layered gravel stones
-  for (let i = 0; i < 6500; i++) {
+  // Layered angular crushed granite gravel stones (high-frequency tactile ballast!)
+  for (let i = 0; i < 8200; i++) {
     const x = rand() * w;
     const y = rand() * h;
-    const r = 1.5 + rand() * 3.8;
+    const r = 1.4 + rand() * 3.9;
     const shade = snowy
-      ? 145 + Math.floor(rand() * 80)
-      : 56 + Math.floor(rand() * 68);
-    const tint = snowy ? 8 : Math.floor((rand() - 0.5) * 14);
-    ctx.fillStyle = `rgb(${shade + tint},${shade},${shade - (snowy ? -10 : 4)})`;
+      ? 145 + Math.floor(rand() * 82)
+      : 50 + Math.floor(rand() * 76);
+    const tint = snowy ? 8 : Math.floor((rand() - 0.45) * 16);
+    ctx.fillStyle = `rgb(${shade + tint},${shade},${shade - (snowy ? -10 : 5)})`;
     ctx.beginPath();
-    ctx.ellipse(x, y, r, r * (0.6 + rand() * 0.5), rand() * Math.PI, 0, Math.PI * 2);
+    ctx.ellipse(x, y, r, r * (0.58 + rand() * 0.5), rand() * Math.PI, 0, Math.PI * 2);
     ctx.fill();
 
-    const bVal = 70 + Math.floor(rand() * 140);
+    const bVal = 55 + Math.floor(rand() * 170);
     bCtx.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
-    bCtx.fillRect(x, y, r * 1.2, r * 1.2);
+    bCtx.fillRect(x, y, r * 1.15, r * 1.15);
   }
 
-  // Subtle dark center oil/brake-dust strip between rails
+  // Subtle dark center oil/brake-dust strip between rails (slightly lower roughness!)
   const centerGrad = ctx.createLinearGradient(w * 0.25, 0, w * 0.75, 0);
   centerGrad.addColorStop(0, 'rgba(30,26,22,0)');
-  centerGrad.addColorStop(0.5, snowy ? 'rgba(65,70,78,0.32)' : 'rgba(28,22,18,0.42)');
+  centerGrad.addColorStop(0.5, snowy ? 'rgba(65,70,78,0.34)' : 'rgba(26,20,16,0.46)');
   centerGrad.addColorStop(1, 'rgba(30,26,22,0)');
   ctx.fillStyle = centerGrad;
   ctx.fillRect(w * 0.25, 0, w * 0.5, h);
 
-  // 4 Concrete sleepers per tile (spacing = 128px -> 0.6m real sleeper spacing)
+  // 4 Prestressed concrete sleepers per tile (0.6m real sleeper spacing)
   const sleeperCount = 4;
   const sleeperStep = h / sleeperCount;
   const sleeperX = w * 0.14;
@@ -84,50 +144,164 @@ export function createTrackBedTexture(snowy = false): { map: THREE.CanvasTexture
   for (let i = 0; i < sleeperCount; i++) {
     const sy = i * sleeperStep + (sleeperStep - sleeperH) * 0.5;
 
-    // Ambient occlusion shadow under sleeper
-    ctx.fillStyle = 'rgba(12,12,10,0.48)';
-    ctx.fillRect(sleeperX - 4, sy - 3, sleeperW + 8, sleeperH + 8);
+    // Ambient occlusion shadow trench under sleeper
+    ctx.fillStyle = 'rgba(10,10,8,0.56)';
+    ctx.fillRect(sleeperX - 5, sy - 4, sleeperW + 10, sleeperH + 10);
+    bCtx.fillStyle = '#202020';
+    bCtx.fillRect(sleeperX - 4, sy - 3, sleeperW + 8, sleeperH + 8);
 
-    // Concrete sleeper body with weathered gradient
+    // Concrete sleeper body with weathered bevel gradient
     const sg = ctx.createLinearGradient(0, sy, 0, sy + sleeperH);
-    sg.addColorStop(0, snowy ? '#c5cdd4' : '#96938c');
-    sg.addColorStop(0.5, snowy ? '#aab4be' : '#85827b');
-    sg.addColorStop(1, snowy ? '#87919b' : '#6c6a64');
+    sg.addColorStop(0, snowy ? '#cad2da' : '#9c9890');
+    sg.addColorStop(0.5, snowy ? '#aeb8c2' : '#86837c');
+    sg.addColorStop(1, snowy ? '#87919b' : '#696660');
     ctx.fillStyle = sg;
     ctx.fillRect(sleeperX, sy, sleeperW, sleeperH);
 
-    // Bump height for sleeper
     bCtx.fillStyle = '#dcdcdc';
     bCtx.fillRect(sleeperX, sy, sleeperW, sleeperH);
+    rCtx.fillStyle = '#d4d4d4';
+    rCtx.fillRect(sleeperX, sy, sleeperW, sleeperH);
 
-    // Subtle concrete speckles
-    for (let s = 0; s < 55; s++) {
-      ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(20,20,20,0.12)';
+    for (let s = 0; s < 60; s++) {
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.09)' : 'rgba(18,18,18,0.13)';
       ctx.fillRect(sleeperX + rand() * sleeperW, sy + rand() * sleeperH, 3, 2);
     }
 
-    // Rail fastener plates (Pandrol clips) at standard gauge positions (u ~ 0.29 and 0.71)
+    // Metallic Pandrol rail fastener baseplates & clips (glossy low-roughness steel!)
     const railPos = [w * 0.29, w * 0.71];
     for (const rx of railPos) {
-      ctx.fillStyle = '#3b332c';
-      ctx.fillRect(rx - 14, sy + 5, 28, sleeperH - 10);
-      ctx.fillStyle = '#5c4b3f';
+      ctx.fillStyle = '#362e27';
+      ctx.fillRect(rx - 15, sy + 4, 30, sleeperH - 8);
+      ctx.fillStyle = '#6b5645';
       ctx.fillRect(rx - 9, sy + 9, 18, sleeperH - 18);
       bCtx.fillStyle = '#ffffff';
-      bCtx.fillRect(rx - 12, sy + 6, 24, sleeperH - 12);
+      bCtx.fillRect(rx - 13, sy + 5, 26, sleeperH - 10);
+      rCtx.fillStyle = '#606060';
+      rCtx.fillRect(rx - 13, sy + 5, 26, sleeperH - 10);
     }
   }
 
   return {
     map: configureTexture(new THREE.CanvasTexture(canvas), 1, 1, true),
     bumpMap: configureTexture(new THREE.CanvasTexture(bCanvas), 1, 1, false),
+    normalMap: heightCanvasToNormalMap(bCanvas, 2.8, 1, 1),
+    roughnessMap: configureTexture(new THREE.CanvasTexture(rCanvas), 1, 1, false),
   };
 }
 
 /**
- * Alpine dressed granite stone masonry for curved viaducts & tunnel portals.
+ * Authentic Japanese Shinkansen Prestressed Concrete Slab Track (J-Slab) texture:
+ * precision precast concrete track slabs, recessed drainage channel, elastomer rail pads,
+ * bolted fastener clips, and subtle high-speed carbon dust weathering!
  */
-export function createViaductStoneTexture(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+export function createShinkansenSlabTrackTexture(snowy = false): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} {
+  const w = 512;
+  const h = 512;
+  const { canvas, ctx } = makeCanvas(w, h);
+  const { canvas: bCanvas, ctx: bCtx } = makeCanvas(w, h);
+  const { canvas: rCanvas, ctx: rCtx } = makeCanvas(w, h);
+  const rand = mulberry32(6401);
+
+  // Precast concrete viaduct deck base
+  ctx.fillStyle = snowy ? '#bfc7cf' : '#969ba1';
+  ctx.fillRect(0, 0, w, h);
+  bCtx.fillStyle = '#909090';
+  bCtx.fillRect(0, 0, w, h);
+  rCtx.fillStyle = '#dcdcdc';
+  rCtx.fillRect(0, 0, w, h);
+
+  // Fine weathered concrete aggregate micro-speckling
+  for (let i = 0; i < 6000; i++) {
+    const x = rand() * w;
+    const y = rand() * h;
+    const v = snowy ? 175 + Math.floor(rand() * 55) : 122 + Math.floor(rand() * 44);
+    ctx.fillStyle = `rgba(${v},${v + 1},${v + 3},0.34)`;
+    ctx.fillRect(x, y, 2 + rand() * 3, 2 + rand() * 3);
+    const bv = 128 + Math.floor((rand() - 0.5) * 40);
+    bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    bCtx.fillRect(x, y, 2, 2);
+  }
+
+  // Raised precast J-Slab concrete bed (u = 0.14..0.86) with crisp expansion joints
+  ctx.fillStyle = 'rgba(20,24,30,0.42)';
+  ctx.fillRect(w * 0.12, 0, w * 0.76, h);
+  ctx.fillStyle = snowy ? '#cfd7df' : '#a8adb3';
+  ctx.fillRect(w * 0.14, 6, w * 0.72, h - 12);
+  bCtx.fillStyle = '#d4d4d4';
+  bCtx.fillRect(w * 0.14, 6, w * 0.72, h - 12);
+
+  // Transverse slab expansion joint groove
+  ctx.fillStyle = '#484d54';
+  ctx.fillRect(w * 0.12, 0, w * 0.76, 8);
+  bCtx.fillStyle = '#282828';
+  bCtx.fillRect(w * 0.12, 0, w * 0.76, 8);
+
+  // Recessed central oval drainage/inspection cutouts (classic Shinkansen slab signature!)
+  for (const cy of [128, 384]) {
+    ctx.fillStyle = '#6f747b';
+    ctx.beginPath();
+    ctx.roundRect(w * 0.43, cy - 42, w * 0.14, 84, 18);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    bCtx.fillStyle = '#525252';
+    ctx.beginPath();
+    bCtx.roundRect(w * 0.43, cy - 42, w * 0.14, 84, 18);
+    bCtx.fill();
+  }
+
+  // Subtle dark longitudinal rail-shadow / carbon dust bands
+  for (const rx of [w * 0.29, w * 0.71]) {
+    const rg = ctx.createLinearGradient(rx - 28, 0, rx + 28, 0);
+    rg.addColorStop(0, 'rgba(30,28,26,0)');
+    rg.addColorStop(0.5, 'rgba(38,32,28,0.34)');
+    rg.addColorStop(1, 'rgba(30,28,26,0)');
+    ctx.fillStyle = rg;
+    ctx.fillRect(rx - 28, 0, 56, h);
+  }
+
+  // 4 Precision Shinkansen Elastomer Rail Pads & Bolted Clips per tile
+  const step = h / 4;
+  for (let i = 0; i < 4; i++) {
+    const py = i * step + step * 0.5 - 16;
+    for (const rx of [w * 0.29, w * 0.71]) {
+      ctx.fillStyle = '#24282e';
+      ctx.fillRect(rx - 20, py, 40, 32);
+      ctx.fillStyle = '#5a626b';
+      ctx.fillRect(rx - 14, py + 5, 28, 22);
+      ctx.fillStyle = '#9aa4b0';
+      ctx.fillRect(rx - 18, py + 11, 6, 10);
+      ctx.fillRect(rx + 12, py + 11, 6, 10);
+      bCtx.fillStyle = '#ffffff';
+      bCtx.fillRect(rx - 18, py + 2, 36, 28);
+      rCtx.fillStyle = '#505050';
+      rCtx.fillRect(rx - 18, py + 2, 36, 28);
+    }
+  }
+
+  return {
+    map: configureTexture(new THREE.CanvasTexture(canvas), 1, 1, true),
+    bumpMap: configureTexture(new THREE.CanvasTexture(bCanvas), 1, 1, false),
+    normalMap: heightCanvasToNormalMap(bCanvas, 2.2, 1, 1),
+    roughnessMap: configureTexture(new THREE.CanvasTexture(rCanvas), 1, 1, false),
+  };
+}
+
+/**
+ * Alpine dressed granite stone masonry for curved viaducts & tunnel portals with real Normal Map.
+ */
+export function createViaductStoneTexture(): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+} {
   const w = 512;
   const h = 512;
   const { canvas, ctx } = makeCanvas(w, h);
@@ -135,9 +309,9 @@ export function createViaductStoneTexture(): { map: THREE.CanvasTexture; bumpMap
   const rand = mulberry32(9917);
 
   // Dark recessed mortar base
-  ctx.fillStyle = '#4a4a47';
+  ctx.fillStyle = '#434340';
   ctx.fillRect(0, 0, w, h);
-  bCtx.fillStyle = '#222222';
+  bCtx.fillStyle = '#1c1c1c';
   bCtx.fillRect(0, 0, w, h);
 
   const rows = 12;
@@ -151,31 +325,39 @@ export function createViaductStoneTexture(): { map: THREE.CanvasTexture; bumpMap
 
     for (let c = -1; c <= cols; c++) {
       const x = c * colW + offset;
-      const shade = 128 + Math.floor((rand() - 0.5) * 44);
+      const shade = 126 + Math.floor((rand() - 0.5) * 46);
       const warm = Math.floor((rand() - 0.45) * 18);
-      const moss = rand() > 0.82 ? 12 : 0;
+      const moss = rand() > 0.78 ? 14 : 0;
       ctx.fillStyle = `rgb(${shade + warm},${shade + moss},${shade - 4})`;
       ctx.fillRect(x + 3, y + 3, colW - 6, rowH - 6);
 
-      // Subtle bevel highlight on top edge
-      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      // Subtle bevel highlight & chiseled granite grain
+      ctx.fillStyle = 'rgba(255,255,255,0.13)';
       ctx.fillRect(x + 3, y + 3, colW - 6, 4);
-      ctx.fillStyle = 'rgba(0,0,0,0.16)';
+      ctx.fillStyle = 'rgba(0,0,0,0.18)';
       ctx.fillRect(x + 3, y + rowH - 7, colW - 6, 4);
 
-      const bv = 160 + Math.floor(rand() * 65);
+      const bv = 160 + Math.floor(rand() * 70);
       bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
       bCtx.fillRect(x + 3, y + 3, colW - 6, rowH - 6);
     }
   }
 
-  // Vertical rain-streak weathering
-  for (let i = 0; i < 40; i++) {
+  // Fine mineral grain speckles
+  for (let i = 0; i < 2400; i++) {
+    const gx = rand() * w;
+    const gy = rand() * h;
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(15,15,15,0.08)';
+    ctx.fillRect(gx, gy, 3, 2);
+  }
+
+  // Vertical rain-streak & moss weathering
+  for (let i = 0; i < 44; i++) {
     const sx = rand() * w;
     const grad = ctx.createLinearGradient(sx, 0, sx, h);
-    grad.addColorStop(0, 'rgba(25,28,24,0.18)');
-    grad.addColorStop(0.6, 'rgba(25,28,24,0.03)');
-    grad.addColorStop(1, 'rgba(25,28,24,0)');
+    grad.addColorStop(0, 'rgba(24,29,22,0.22)');
+    grad.addColorStop(0.6, 'rgba(24,29,22,0.04)');
+    grad.addColorStop(1, 'rgba(24,29,22,0)');
     ctx.fillStyle = grad;
     ctx.fillRect(sx, 0, 4 + rand() * 14, h);
   }
@@ -183,6 +365,7 @@ export function createViaductStoneTexture(): { map: THREE.CanvasTexture; bumpMap
   return {
     map: configureTexture(new THREE.CanvasTexture(canvas), 1, 1, true),
     bumpMap: configureTexture(new THREE.CanvasTexture(bCanvas), 1, 1, false),
+    normalMap: heightCanvasToNormalMap(bCanvas, 2.6, 1, 1),
   };
 }
 
@@ -1459,45 +1642,277 @@ export function createJRStationSignTexture(
 }
 
 /**
- * Modern Japanese urban residential/office facade for Tokaido corridor towns (Yokohama, Odawara, Shizuoka).
+ * Photorealistic 512x1024 Modern Japanese Urban Architecture facade (Yokohama, Odawara, Shizuoka):
+ * recessed shadowed balconies with glass railings, ceramic micro-tile masonry, reflective double-pane
+ * glazing, AC outdoor condenser units, real Normal Map + Roughness Map, and varied warm/cool night glow!
  */
 export function createJapaneseBuildingTexture(): {
   map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
   emissiveMap: THREE.CanvasTexture;
 } {
-  const w = 256;
-  const h = 512;
+  const w = 512;
+  const h = 1024;
   const { canvas, ctx } = makeCanvas(w, h);
+  const { canvas: bCanvas, ctx: bCtx } = makeCanvas(w, h);
+  const { canvas: rCanvas, ctx: rCtx } = makeCanvas(w, h);
   const { canvas: eCanvas, ctx: eCtx } = makeCanvas(w, h);
   const rand = mulberry32(7723);
 
-  ctx.fillStyle = '#cfd5dc';
+  // Subtle weathered architectural concrete / beige-grey ceramic tile base
+  ctx.fillStyle = '#c8cfd6';
   ctx.fillRect(0, 0, w, h);
+  bCtx.fillStyle = '#9a9a9a';
+  bCtx.fillRect(0, 0, w, h);
+  rCtx.fillStyle = '#dcdcdc';
+  rCtx.fillRect(0, 0, w, h);
   eCtx.fillStyle = '#000000';
   eCtx.fillRect(0, 0, w, h);
 
-  // Subtle ceramic tile grid typical of Japanese mid-rise buildings
-  for (let y = 0; y < h; y += 64) {
-    ctx.fillStyle = '#adb6c0';
-    ctx.fillRect(0, y, w, 6);
-    for (let x = 16; x < w - 24; x += 56) {
-      const lit = rand() > 0.42;
-      ctx.fillStyle = '#243445';
-      ctx.fillRect(x, y + 14, 40, 38);
-      ctx.strokeStyle = '#e4e9ee';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(x, y + 14, 40, 38);
+  // Micro ceramic tile coursing & weathering streaks
+  ctx.strokeStyle = 'rgba(70,80,92,0.14)';
+  ctx.lineWidth = 1;
+  for (let ty = 0; ty < h; ty += 16) {
+    ctx.beginPath();
+    ctx.moveTo(0, ty);
+    ctx.lineTo(w, ty);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 45; i++) {
+    const sx = rand() * w;
+    const g = ctx.createLinearGradient(sx, 0, sx, h);
+    g.addColorStop(0, 'rgba(35,42,50,0.12)');
+    g.addColorStop(1, 'rgba(35,42,50,0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(sx, 0, 6 + rand() * 14, h);
+  }
+
+  // 8 Architectural Floors with Recessed Balconies, Glass Curtains & Shadow AO
+  const floorH = 128;
+  for (let floor = 0; floor < 8; floor++) {
+    const fy = floor * floorH;
+
+    // Protruding concrete floor slab & underside ambient occlusion shadow
+    ctx.fillStyle = '#b4bcc4';
+    ctx.fillRect(0, fy, w, 16);
+    ctx.fillStyle = 'rgba(18,22,28,0.34)';
+    ctx.fillRect(0, fy + 16, w, 10);
+    bCtx.fillStyle = '#e8e8e8';
+    bCtx.fillRect(0, fy, w, 16);
+
+    // 4 Apartments / Curtain-Wall Bays per floor
+    for (let bay = 0; bay < 4; bay++) {
+      const bx = 20 + bay * 120;
+      const bw = 96;
+      const by = fy + 24;
+      const bh = 86;
+
+      // Recessed dark balcony alcove
+      ctx.fillStyle = '#2d3744';
+      ctx.fillRect(bx, by, bw, bh);
+      bCtx.fillStyle = '#303030';
+      bCtx.fillRect(bx, by, bw, bh);
+
+      // Glossy sky-reflecting sliding glass door/window inside alcove
+      const lit = rand() > 0.44;
+      const wg = ctx.createLinearGradient(bx, by, bx, by + bh);
+      wg.addColorStop(0.0, '#4f6d8a');
+      wg.addColorStop(0.45, '#1b2b3b');
+      wg.addColorStop(1.0, '#2a3d52');
+      ctx.fillStyle = wg;
+      ctx.fillRect(bx + 6, by + 6, bw - 12, bh - 26);
+
+      // Glossy low-roughness window glass!
+      rCtx.fillStyle = '#262626';
+      rCtx.fillRect(bx + 6, by + 6, bw - 12, bh - 26);
+
+      // Crisp aluminum window mullion
+      ctx.fillStyle = '#aeb7c2';
+      ctx.fillRect(bx + bw * 0.5 - 2, by + 6, 4, bh - 26);
+
+      // Translucent frosted-glass balcony parapet railing
+      ctx.fillStyle = 'rgba(176, 198, 218, 0.52)';
+      ctx.fillRect(bx + 2, by + bh - 34, bw - 4, 30);
+      ctx.fillStyle = '#dce2e8';
+      ctx.fillRect(bx, by + bh - 36, bw, 4);
+      bCtx.fillStyle = '#c8c8c8';
+      bCtx.fillRect(bx, by + bh - 36, bw, 32);
+
+      // Occasional miniature Japanese exterior AC condenser unit on balcony
+      if (rand() > 0.55) {
+        ctx.fillStyle = '#d4d8dc';
+        ctx.fillRect(bx + 8, by + bh - 28, 22, 18);
+        ctx.fillStyle = '#404850';
+        ctx.beginPath();
+        ctx.arc(bx + 17, by + bh - 19, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
       if (lit) {
-        eCtx.fillStyle = rand() > 0.3 ? '#ffe7b3' : '#b8dcff';
-        eCtx.fillRect(x + 2, y + 16, 36, 34);
+        const warm = rand() > 0.32;
+        const eg = eCtx.createLinearGradient(bx, by, bx, by + bh);
+        eg.addColorStop(0, warm ? '#ffe8b8' : '#cce4ff');
+        eg.addColorStop(1, warm ? '#e0a958' : '#8ebae8');
+        eCtx.fillStyle = eg;
+        eCtx.fillRect(bx + 8, by + 8, bw - 16, bh - 38);
       }
     }
   }
 
   return {
     map: configureTexture(new THREE.CanvasTexture(canvas), 1, 1, true),
+    normalMap: heightCanvasToNormalMap(bCanvas, 2.2, 1, 1),
+    roughnessMap: configureTexture(new THREE.CanvasTexture(rCanvas), 1, 1, false),
     emissiveMap: configureTexture(new THREE.CanvasTexture(eCanvas), 1, 1, true),
   };
+}
+
+/**
+ * Photorealistic alpha-cutout procedural botanical textures for:
+ * - 'spruce': layered Alpine/Hakone conifer boughs with hundreds of crisp needles & shadowed woody core
+ * - 'sakura': delicate Japanese cherry blossom flower clusters on dark cherry twigs
+ * - 'grass': organic trackside wild meadow grass blades & stalks
+ */
+export function createFoliageCardTexture(
+  kind: 'spruce' | 'sakura' | 'grass',
+  isSnow = false
+): THREE.CanvasTexture {
+  const size = 256;
+  const { canvas, ctx } = makeCanvas(size, size);
+  const rand = mulberry32(kind === 'spruce' ? 8101 : kind === 'sakura' ? 9203 : 3307);
+  ctx.clearRect(0, 0, size, size);
+
+  if (kind === 'spruce') {
+    // Organic drooping Alpine conifer pine/spruce silhouette with layered needle sprays!
+    // Central woody bark stem
+    ctx.strokeStyle = '#3b2819';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(128, 250);
+    ctx.lineTo(128, 28);
+    ctx.stroke();
+
+    // Paint 14 overlapping tiers of drooping conifer boughs from bottom to crown
+    for (let tier = 0; tier < 15; tier++) {
+      const f = tier / 14; // 0 = bottom wide boughs, 1 = narrow spire tip
+      const cy = 228 - f * 204;
+      const halfSpan = (1 - f * 0.86) * 108 + 10;
+      const branches = 5 + Math.floor((1 - f) * 7);
+
+      for (let b = 0; b < branches; b++) {
+        const side = (b / Math.max(1, branches - 1)) * 2 - 1;
+        const bx = 128 + side * halfSpan * (0.35 + rand() * 0.65);
+        const by = cy + Math.abs(side) * 18 + (rand() - 0.5) * 10;
+
+        // Draw dense pine needle spray cluster
+        const needles = 16;
+        for (let n = 0; n < needles; n++) {
+          const ang = Math.atan2(by - (cy - 10), bx - 128) + (rand() - 0.5) * 1.45;
+          const len = 10 + rand() * 18;
+          const nx = bx + Math.cos(ang) * len;
+          const ny = by + Math.sin(ang) * len;
+
+          const lit = f * 0.45 + (1 - Math.abs(side) * 0.25) * 0.35 + rand() * 0.3;
+          if (isSnow && rand() > 0.48 - f * 0.25) {
+            const sv = 210 + Math.floor(rand() * 40);
+            ctx.strokeStyle = `rgb(${sv - 6},${sv},${sv + 8})`;
+          } else {
+            const g = Math.floor(42 + lit * 56);
+            const r = Math.floor(20 + lit * 30);
+            const bl = Math.floor(24 + lit * 26);
+            ctx.strokeStyle = `rgb(${r},${g},${bl})`;
+          }
+          ctx.lineWidth = 2.6 + rand() * 1.6;
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(nx, ny);
+          ctx.stroke();
+        }
+      }
+    }
+  } else if (kind === 'sakura') {
+    // Organic gnarled dark cherry-bark branches radiating inside the blossom canopy
+    ctx.strokeStyle = '#3d2824';
+    for (let b = 0; b < 7; b++) {
+      const ang = -Math.PI * 0.5 + (b - 3) * 0.42 + (rand() - 0.5) * 0.2;
+      ctx.lineWidth = 5 - Math.abs(b - 3) * 0.6;
+      ctx.beginPath();
+      ctx.moveTo(128, 224);
+      ctx.quadraticCurveTo(
+        128 + Math.cos(ang) * 45,
+        155 + Math.sin(ang) * 35,
+        128 + Math.cos(ang) * 92,
+        128 + Math.sin(ang) * 86
+      );
+      ctx.stroke();
+    }
+
+    // Hundreds of airy 5-petal pink/blush-white Sakura blossoms forming a lacy organic crown!
+    for (let i = 0; i < 320; i++) {
+      const a = rand() * Math.PI * 2;
+      const rad = Math.pow(rand(), 0.62) * 102;
+      const cx = 128 + Math.cos(a) * rad * 1.04;
+      const cy = 124 + Math.sin(a) * rad * 0.92;
+      const sz = 4.2 + rand() * 5.8;
+
+      const shade = rand();
+      const col = isSnow
+        ? shade > 0.5
+          ? '#f8eff3'
+          : '#e8ced8'
+        : shade > 0.7
+          ? '#fff2f7'
+          : shade > 0.3
+            ? '#fac9db'
+            : '#ee9cb9';
+      ctx.fillStyle = col;
+      // 5-petal blossom cluster
+      for (let p = 0; p < 5; p++) {
+        const pa = (p / 5) * Math.PI * 2 + rand() * 0.3;
+        ctx.beginPath();
+        ctx.ellipse(
+          cx + Math.cos(pa) * sz * 0.52,
+          cy + Math.sin(pa) * sz * 0.52,
+          sz * 0.48,
+          sz * 0.32,
+          pa,
+          0,
+          Math.PI * 2
+        );
+        ctx.fill();
+      }
+      // Deep rose blossom center dot
+      ctx.fillStyle = '#cf638a';
+      ctx.beginPath();
+      ctx.arc(cx, cy, sz * 0.18, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    // Wild naturalistic trackside grass blades & meadow stalks
+    for (let i = 0; i < 95; i++) {
+      const bx = 18 + rand() * 220;
+      const bh = 75 + rand() * 155;
+      const bend = (rand() - 0.5) * 68;
+      const g = isSnow ? 175 + Math.floor(rand() * 40) : 78 + Math.floor(rand() * 64);
+      const r = isSnow ? 170 + Math.floor(rand() * 35) : 52 + Math.floor(rand() * 56);
+      const b = isSnow ? 182 + Math.floor(rand() * 35) : 32 + Math.floor(rand() * 28);
+      const grad = ctx.createLinearGradient(bx, 256, bx + bend, 256 - bh);
+      grad.addColorStop(0, `rgb(${Math.floor(r * 0.55)},${Math.floor(g * 0.55)},${Math.floor(b * 0.55)})`);
+      grad.addColorStop(1, `rgb(${r},${g},${b})`);
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 3 + rand() * 3.5;
+      ctx.beginPath();
+      ctx.moveTo(bx, 256);
+      ctx.quadraticCurveTo(bx + bend * 0.35, 256 - bh * 0.55, bx + bend, 256 - bh);
+      ctx.stroke();
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
 }
 
 

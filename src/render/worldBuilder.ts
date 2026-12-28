@@ -5,12 +5,14 @@ import { getStationName, t } from '../i18n.ts';
 import {
   createAlpineTerrainTexture,
   createChaletFacadeTexture,
+  createFoliageCardTexture,
   createJapaneseBuildingTexture,
   createJRStationSignTexture,
   createLightGlowSpriteTexture,
   createPlatformTexture,
   createRailwayMarkerTexture,
   createRoofTileTexture,
+  createShinkansenSlabTrackTexture,
   createSpeedBoardTexture,
   createStationSignTexture,
   createSwissClockTexture,
@@ -255,60 +257,157 @@ function createSculptedAlpinePeakGeometry(isSnow: boolean, seed: number): THREE.
 }
 
 /**
- * Create a single merged 4-tier organic Alpine spruce foliage geometry with vertex-colored
- * depth (darker deep-forest lower boughs, brighter/snow-frosted crown) — 4x fewer GPU draws
- * and 3.5x fewer triangles than 4 separate InstancedMeshes while keeping full 4-tier silhouette!
+ * Inject a tri-scale world-space procedural GLSL micro-detail & rock-strata shader into
+ * MeshStandardMaterial (zero visible tiling, stratified cliff granite on steep slopes,
+ * subtle wet-earth darkening in rain, and crisp aerial perspective haze on distant peaks).
  */
-function createMergedSpruceFoliageGeo(isSnow: boolean): THREE.BufferGeometry {
-  const tiers = [
-    { r: 2.5, h: 4.1, yOff: 3.7, col: new THREE.Color(isSnow ? '#354f4b' : '#1b3826') },
-    { r: 2.0, h: 3.8, yOff: 5.9, col: new THREE.Color(isSnow ? '#44615d' : '#244a32') },
-    { r: 1.45, h: 3.4, yOff: 7.9, col: new THREE.Color(isSnow ? '#7d98a3' : '#2b573b') },
-    { r: 0.9, h: 2.8, yOff: 9.7, col: new THREE.Color(isSnow ? '#dde9f5' : '#356647') },
-  ];
-  const radial = 7;
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
-  let vertOffset = 0;
-
-  for (let ti = 0; ti < tiers.length; ti++) {
-    const tier = tiers[ti];
-    const rotOff = ti * 0.55;
-    // Tip vertex
-    positions.push(0, tier.yOff + tier.h * 0.5, 0);
-    const tipCol = tier.col.clone().multiplyScalar(1.12);
-    colors.push(tipCol.r, tipCol.g, tipCol.b);
-    const tipIdx = vertOffset++;
-
-    // Base ring vertices (scalloped organic drooping branches)
-    const ringStart = vertOffset;
-    for (let j = 0; j < radial; j++) {
-      const ang = (j / radial) * Math.PI * 2 + rotOff;
-      const scallop = 0.86 + 0.24 * ((j + ti) % 2);
-      const droop = (hash2(j, ti * 3.1) - 0.5) * 0.26;
-      positions.push(
-        Math.cos(ang) * tier.r * scallop,
-        tier.yOff - tier.h * 0.5 + droop,
-        Math.sin(ang) * tier.r * scallop
+function enhanceTerrainMaterial(
+  mat: THREE.MeshStandardMaterial,
+  isSnow: boolean,
+  isWet: boolean,
+  isPeak: boolean
+): void {
+  mat.customProgramCacheKey = () => `photo-terrain-${isSnow ? 1 : 0}-${isWet ? 1 : 0}-${isPeak ? 1 : 0}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vPhotoWorldPos;
+        varying vec3 vPhotoWorldNormal;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vec4 photoWp = vec4( transformed, 1.0 );
+        #ifdef USE_INSTANCING
+          photoWp = instanceMatrix * photoWp;
+        #endif
+        photoWp = modelMatrix * photoWp;
+        vPhotoWorldPos = photoWp.xyz;
+        vec3 photoWn = objectNormal;
+        #ifdef USE_INSTANCING
+          photoWn = mat3( instanceMatrix ) * photoWn;
+        #endif
+        vPhotoWorldNormal = normalize( mat3( modelMatrix ) * photoWn );`
       );
-      const baseCol = tier.col.clone().multiplyScalar(0.86);
-      colors.push(baseCol.r, baseCol.g, baseCol.b);
-      vertOffset++;
-    }
 
-    for (let j = 0; j < radial; j++) {
-      const next = (j + 1) % radial;
-      // Front-facing outward cone faces (CCW from outside)
-      indices.push(tipIdx, ringStart + next, ringStart + j);
-    }
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vPhotoWorldPos;
+        varying vec3 vPhotoWorldNormal;
+        float photoHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+        float photoNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(photoHash(i), photoHash(i + vec2(1.0, 0.0)), u.x),
+            mix(photoHash(i + vec2(0.0, 1.0)), photoHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec2 pXZ = vPhotoWorldPos.xz;
+        float nMacro = photoNoise(pXZ * 0.016);
+        float nMed = photoNoise(pXZ * 0.11 + vec2(4.2, -2.7));
+        float nMicro = photoNoise(pXZ * 0.62 - vec2(1.8, 5.1));
+        float steep = 1.0 - smoothstep(0.56, 0.86, abs(vPhotoWorldNormal.y));
+
+        // Stratified horizontal granite rock bands & vertical fracture shading on cliffs
+        float strata = sin(vPhotoWorldPos.y * 0.42 + nMacro * 6.0) * 0.5 + 0.5;
+        float rockDetail = mix(0.84, 1.14, strata * 0.55 + nMed * 0.45);
+        // Organic soil/meadow tri-scale modulation with zero visible repeat seams
+        float groundDetail = 0.84 + nMacro * 0.18 + nMed * 0.12 + (nMicro - 0.5) * 0.14;
+        diffuseColor.rgb *= mix(groundDetail, rockDetail, steep);
+
+        // Subtle warm/cool mineral tint variation on sunlit slopes
+        diffuseColor.rgb += vec3(0.025, 0.02, -0.015) * (nMacro - 0.5) * (1.0 - steep);
+        ${isWet ? 'diffuseColor.rgb *= mix(0.84, 0.91, steep);' : ''}
+        ${isSnow ? 'diffuseColor.rgb *= (0.96 + nMicro * 0.08);' : ''}
+        ${
+          isPeak
+            ? `float camDist = length(vPhotoWorldPos - cameraPosition);
+               float aerial = smoothstep(550.0, 3200.0, camDist) * 0.34;
+               diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.46, 0.60, 0.78), aerial);`
+            : ''
+        }`
+      );
+  };
+}
+
+/**
+ * Create a multi-plane crossed alpha-cutout botanical foliage geometry with outward/upward
+ * spherical normals (AAA foliage shading technique — eliminates harsh flat billboard seams
+ * and looks lush from both cab eye-level and overhead drone cameras!).
+ */
+function createCrossedCardGeo(
+  width: number,
+  height: number,
+  planes: number,
+  yBase: number,
+  includeCrownCap: boolean
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  let vOff = 0;
+
+  const hw = width * 0.5;
+  for (let p = 0; p < planes; p++) {
+    const ang = (p / planes) * Math.PI;
+    const cx = Math.cos(ang);
+    const cz = Math.sin(ang);
+    // Outward-tilted spherical normal pointing gently upward for soft volumetric sunlight wrap
+    const nx = -cz * 0.42;
+    const nz = cx * 0.42;
+
+    // 4 corners: BL, BR, TR, TL
+    positions.push(
+      -cx * hw, yBase, -cz * hw,
+      cx * hw, yBase, cz * hw,
+      cx * hw, yBase + height, cz * hw,
+      -cx * hw, yBase + height, -cz * hw
+    );
+    normals.push(
+      nx * 0.7, 0.45, nz * 0.7,
+      -nx * 0.7, 0.45, -nz * 0.7,
+      -nx * 0.35, 0.94, -nz * 0.35,
+      nx * 0.35, 0.94, nz * 0.35
+    );
+    uvs.push(0, 0, 1, 0, 1, 1, 0, 1);
+    indices.push(vOff, vOff + 1, vOff + 2, vOff, vOff + 2, vOff + 3);
+    vOff += 4;
+  }
+
+  if (includeCrownCap) {
+    // Gently tilted canopy plane for lush top-down volume in elevated drone/chase views
+    const capY = yBase + height * 0.54;
+    const capR = hw * 0.92;
+    positions.push(
+      -capR, capY - 0.35, -capR,
+      capR, capY + 0.35, -capR,
+      capR, capY + 0.35, capR,
+      -capR, capY - 0.35, capR
+    );
+    normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+    uvs.push(0, 0, 1, 0, 1, 1, 0, 1);
+    indices.push(vOff, vOff + 1, vOff + 2, vOff, vOff + 2, vOff + 3);
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
-  geo.computeVertexNormals();
   return geo;
 }
 
@@ -374,21 +473,6 @@ function createMountFujiGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-/** Soft billowing Sakura cherry-blossom tree crown */
-function createSakuraCanopyGeo(): THREE.BufferGeometry {
-  const geo = new THREE.IcosahedronGeometry(2.6, 1);
-  const pos = geo.getAttribute('position');
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const n = 0.85 + hash2(i, 4.4) * 0.3;
-    pos.setXYZ(i, x * n * 1.15, y * n * 0.78, z * n * 1.15);
-  }
-  geo.computeVertexNormals();
-  return geo;
-}
-
 export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): BuiltWorld {
   const root = new THREE.Group();
   const isJapan = route.region === 'japan';
@@ -403,7 +487,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   const waterMaterials: THREE.ShaderMaterial[] = [];
   const disposables: Array<{ dispose(): void }> = [];
 
-  const trackTex = createTrackBedTexture(isSnow);
+  const trackTex = isJapan ? createShinkansenSlabTrackTexture(isSnow) : createTrackBedTexture(isSnow);
   const stoneTex = createViaductStoneTexture();
   const tunnelTex = createTunnelLiningTexture();
   const platformTex = createPlatformTexture();
@@ -416,8 +500,11 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   disposables.push(
     trackTex.map,
     trackTex.bumpMap,
+    trackTex.normalMap,
+    trackTex.roughnessMap,
     stoneTex.map,
     stoneTex.bumpMap,
+    stoneTex.normalMap,
     tunnelTex,
     platformTex,
     terrainDetail.map,
@@ -431,14 +518,15 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   );
 
   // =========================================================================
-  // 1. DUAL-TRACK BALLAST BED & 4 GLEAMING PBR STEEL RAILS
+  // 1. DUAL-TRACK BALLAST / J-SLAB BED & 4 POLISHED PBR STEEL RAILS
   // =========================================================================
   const ballastMat = new THREE.MeshStandardMaterial({
     map: trackTex.map,
-    bumpMap: trackTex.bumpMap,
-    bumpScale: 0.11,
-    roughness: isWet ? 0.44 : 0.9,
-    metalness: 0.05,
+    normalMap: trackTex.normalMap,
+    normalScale: new THREE.Vector2(1.2, 1.2),
+    roughnessMap: trackTex.roughnessMap,
+    roughness: isWet ? 0.36 : 0.96,
+    metalness: 0.08,
   });
   disposables.push(ballastMat);
 
@@ -448,8 +536,9 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     { lat: 1.55, up: 0.0, u: 0.94 },
     { lat: 2.08, up: -0.36, u: 1.0 },
   ];
+  const trackVScale = isJapan ? 1 / 5.0 : 1 / 2.4;
   for (const offset of [0, route.adjacentTrackOffset]) {
-    const bedGeo = buildExtrudedRibbon(route, 0, route.spline.totalLength, trackStep, trackProfile, 1 / 2.4, offset, true);
+    const bedGeo = buildExtrudedRibbon(route, 0, route.spline.totalLength, trackStep, trackProfile, trackVScale, offset, true);
     const bedMesh = new THREE.Mesh(bedGeo, ballastMat);
     bedMesh.receiveShadow = true;
     root.add(bedMesh);
@@ -457,10 +546,10 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   }
 
   const gravelMat = new THREE.MeshStandardMaterial({
-    color: isJapan ? '#9ca4ad' : isSnow ? '#9ea8b2' : '#56534e',
+    color: isJapan ? '#9aa3ac' : isSnow ? '#9ea8b2' : '#56534e',
     bumpMap: terrainDetail.bumpMap,
     bumpScale: 0.14,
-    roughness: isWet ? 0.5 : 0.92,
+    roughness: isWet ? 0.42 : 0.92,
   });
   const centerProfile = [
     { lat: -2.7, up: -0.18, u: 0 },
@@ -476,7 +565,9 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   if (isJapan) {
     const wallMat = new THREE.MeshStandardMaterial({
       color: '#cfd5dc',
-      roughness: 0.85,
+      bumpMap: terrainDetail.bumpMap,
+      bumpScale: 0.08,
+      roughness: isWet ? 0.44 : 0.85,
     });
     const leftBarrier = [
       { lat: -6.65, up: -0.5, u: 0 },
@@ -506,11 +597,11 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     disposables.push(wallMat);
   }
 
-  // 4 Gleaming Steel Rails catching our PMREM sky IBL reflections!
+  // 4 Mirror-Polished High-Carbon Steel Rails catching directional sunlight & PMREM sky reflections!
   const railMat = new THREE.MeshStandardMaterial({
-    color: '#cfd7df',
-    metalness: 0.92,
-    roughness: isWet ? 0.11 : 0.22,
+    color: '#dce3eb',
+    metalness: 0.96,
+    roughness: isWet ? 0.08 : 0.14,
   });
   disposables.push(railMat);
 
@@ -839,9 +930,10 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     map: terrainDetail.map,
     bumpMap: terrainDetail.bumpMap,
     bumpScale: 0.42,
-    roughness: isWet ? 0.68 : 0.93,
+    roughness: isWet ? 0.56 : 0.93,
     metalness: 0.02,
   });
+  enhanceTerrainMaterial(terrainMat, isSnow, isWet, false);
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.receiveShadow = true;
   root.add(terrainMesh);
@@ -858,6 +950,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     roughness: 0.88,
     metalness: 0.03,
   });
+  enhanceTerrainMaterial(peakMat, isSnow, isWet, true);
   disposables.push(peakMat);
 
   const peakGeos = [
@@ -878,6 +971,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
       roughness: 0.9,
       metalness: 0.02,
     });
+    enhanceTerrainMaterial(fujiMat, true, isWet, true);
     const fujiSp = route.spline.sampleAt(16100);
     const frx = Math.cos(fujiSp.heading);
     const frz = Math.sin(fujiSp.heading);
@@ -1033,20 +1127,20 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   // =========================================================================
   const stoneMat = new THREE.MeshStandardMaterial({
     map: stoneTex.map,
-    bumpMap: stoneTex.bumpMap,
-    bumpScale: 0.16,
-    roughness: 0.86,
+    normalMap: stoneTex.normalMap,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughness: isWet ? 0.48 : 0.86,
   });
   const steelMat = new THREE.MeshStandardMaterial({
     color: '#3c4c5c',
-    metalness: 0.72,
-    roughness: 0.36,
+    metalness: 0.76,
+    roughness: isWet ? 0.22 : 0.34,
   });
   const concreteMat = new THREE.MeshStandardMaterial({
     color: '#8e9399',
     bumpMap: terrainDetail.bumpMap,
     bumpScale: 0.1,
-    roughness: 0.86,
+    roughness: isWet ? 0.44 : 0.86,
   });
   const tunnelMat = new THREE.MeshStandardMaterial({
     map: tunnelTex,
@@ -1072,7 +1166,8 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   // =========================================================================
   const platformMat = new THREE.MeshStandardMaterial({
     map: platformTex,
-    roughness: isWet ? 0.42 : 0.82,
+    roughness: isWet ? 0.32 : 0.82,
+    metalness: isWet ? 0.12 : 0.02,
   });
   const glassCanopyMat = new THREE.MeshStandardMaterial({
     color: '#9ec4de',
@@ -1573,17 +1668,20 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   }
 
   // =========================================================================
-  // 9. ORGANIC 4-TIER ALPINE SPRUCE FORESTS (MERGED INSTANCED), BOULDERS & CHALETS
+  // 9. ALPHA-CUTOUT BOTANICAL CONIFER FORESTS, TRACKSIDE GRASS, BOULDERS & ARCHITECTURE
   // =========================================================================
-  const trunkMat = new THREE.MeshStandardMaterial({ color: '#473120', roughness: 0.95 });
+  const spruceTex = createFoliageCardTexture('spruce', isSnow);
+  const trunkMat = new THREE.MeshStandardMaterial({ color: '#422d1d', roughness: 0.96 });
   const spruceMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.86,
+    map: spruceTex,
+    alphaTest: 0.4,
+    side: THREE.DoubleSide,
+    roughness: 0.88,
   });
 
-  const trunkGeo = new THREE.CylinderGeometry(0.2, 0.35, 3.4, 5);
-  const spruceGeo = createMergedSpruceFoliageGeo(isSnow);
-  disposables.push(trunkMat, spruceMat, trunkGeo, spruceGeo);
+  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.34, 3.6, 5);
+  const spruceGeo = createCrossedCardGeo(5.6, 11.4, 4, 1.35, false);
+  disposables.push(spruceTex, trunkMat, spruceMat, trunkGeo, spruceGeo);
 
   const treeTrunks: THREE.Matrix4[] = [];
   const treeCanopies: THREE.Matrix4[] = [];
@@ -1607,7 +1705,8 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
       }
     }
     if (nearStation) continue;
-    if (s > 10350 && lat > 14) continue;
+    if (s > 10350 && lat > 14 && !isJapan) continue;
+    if (isJapan && side < 0 && s > 4800 && s < 10000) continue;
 
     const rx = Math.cos(sp.heading);
     const rz = Math.sin(sp.heading);
@@ -1617,7 +1716,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     const elevASL = wy + route.spline.baseElevationASL;
     if (elevASL > 625) continue;
 
-    const scale = 0.74 + hash2(i, 5.5) * 0.92;
+    const scale = 0.76 + hash2(i, 5.5) * 0.94;
     const rotY = hash2(i, 6.2) * Math.PI * 2;
 
     dummy.rotation.set(0, rotY, 0);
@@ -1631,8 +1730,9 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     dummy.updateMatrix();
     treeCanopies.push(dummy.matrix.clone());
 
-    const shade = 0.8 + hash2(i, 11.3) * 0.38;
-    treeShade.push(new THREE.Color(shade, shade, shade));
+    const shade = 0.78 + hash2(i, 11.3) * 0.34;
+    const warm = 0.96 + hash2(i, 14.1) * 0.1;
+    treeShade.push(new THREE.Color(shade * warm, shade, shade * 0.96));
   }
 
   const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeTrunks.length);
@@ -1647,6 +1747,64 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   if (spruceInst.instanceColor) spruceInst.instanceColor.needsUpdate = true;
   root.add(trunkInst, spruceInst);
 
+  // Trackside Wild Meadow Grass & Embankment Vegetation Tufts (intense ground-speed parallax!)
+  const grassTex = createFoliageCardTexture('grass', isSnow);
+  const grassGeo = createCrossedCardGeo(1.7, 1.05, 2, -0.05, false);
+  const grassMat = new THREE.MeshStandardMaterial({
+    map: grassTex,
+    alphaTest: 0.34,
+    side: THREE.DoubleSide,
+    roughness: 0.92,
+  });
+  disposables.push(grassTex, grassGeo, grassMat);
+
+  const grassMats: THREE.Matrix4[] = [];
+  const grassColors: THREE.Color[] = [];
+  for (let i = 0; i < 1650; i++) {
+    const s = hash2(i * 1.7, 19.3) * (route.spline.totalLength - 120) + 60;
+    const { kind } = route.getStructureAt(s);
+    if (kind !== 'none') continue;
+    let inStation = false;
+    for (const st of route.stations) {
+      if (s > st.sStart - 30 && s < st.sEnd + 30) {
+        inStation = true;
+        break;
+      }
+    }
+    if (inStation) continue;
+    const side = hash2(i, 5.1) > 0.5 ? 1 : -1;
+    if (!isJapan && s > 10300 && side > 0) continue;
+    if (isJapan && side < 0 && s > 4800 && s < 10000) continue;
+    const lat = side > 0 ? 4.4 + Math.pow(hash2(i, 7.7), 1.4) * 16 : -7.6 - Math.pow(hash2(i, 7.7), 1.4) * 16;
+    const sp = route.spline.sampleAt(s);
+    const rx = Math.cos(sp.heading);
+    const rz = Math.sin(sp.heading);
+    const wx = sp.x + rx * lat;
+    const wz = sp.z + rz * lat;
+    const wy = evalTerrainHeight(s, lat, wx, wz, sp.y);
+    if (wy + route.spline.baseElevationASL > 590) continue;
+
+    const sc = 0.72 + hash2(i, 12.1) * 0.85;
+    dummy.position.set(wx, wy, wz);
+    dummy.rotation.set(0, hash2(i, 3.8) * Math.PI * 2, 0);
+    dummy.scale.set(sc, sc * (0.8 + hash2(i, 8.9) * 0.5), sc);
+    dummy.updateMatrix();
+    grassMats.push(dummy.matrix.clone());
+
+    const gShade = 0.78 + hash2(i, 6.4) * 0.34;
+    grassColors.push(new THREE.Color(gShade, gShade * (0.96 + hash2(i, 2.2) * 0.08), gShade * 0.92));
+  }
+  if (grassMats.length > 0) {
+    const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassMats.length);
+    for (let i = 0; i < grassMats.length; i++) {
+      grassInst.setMatrixAt(i, grassMats[i]);
+      grassInst.setColorAt(i, grassColors[i]);
+    }
+    grassInst.instanceMatrix.needsUpdate = true;
+    if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
+    root.add(grassInst);
+  }
+
   // Instanced Granite Alpine Boulders along rock cuts & valley banks
   const boulderGeo = new THREE.DodecahedronGeometry(1.0, 1);
   const bPos = boulderGeo.getAttribute('position');
@@ -1659,7 +1817,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     color: isSnow ? '#8b96a3' : '#6c7075',
     bumpMap: terrainDetail.bumpMap,
     bumpScale: 0.3,
-    roughness: 0.9,
+    roughness: isWet ? 0.52 : 0.9,
   });
   disposables.push(boulderGeo, boulderMat);
 
@@ -1669,7 +1827,7 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     const sp = route.spline.sampleAt(s);
     const side = i % 2 === 0 ? 1 : -1;
     const lat = side * (9.5 + hash2(i, 4.1) * 48);
-    if (s > 10350 && lat > 12) continue;
+    if (!isJapan && s > 10350 && lat > 12) continue;
     const rx = Math.cos(sp.heading);
     const rz = Math.sin(sp.heading);
     const wx = sp.x + rx * lat;
@@ -1690,44 +1848,49 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
   root.add(boulderInst);
 
   if (isJapan) {
-    // 1. Billowing Pink Sakura Cherry Blossom Groves along Japanese hills & stations!
-    const sakuraGeo = createSakuraCanopyGeo();
+    // 1. Delicate Lacy Alpha-Cutout Pink Sakura Cherry Blossom Groves along Japanese hills & stations!
+    const sakuraTex = createFoliageCardTexture('sakura', isSnow);
+    const sakuraGeo = createCrossedCardGeo(6.4, 5.6, 3, 1.45, true);
     const sakuraMat = new THREE.MeshStandardMaterial({
-      color: isSnow ? '#f0d8e0' : '#f7b9ce',
+      map: sakuraTex,
+      alphaTest: 0.36,
+      side: THREE.DoubleSide,
       roughness: 0.84,
+      emissive: new THREE.Color('#3b1624'),
+      emissiveIntensity: weather === 'night' ? 0.0 : 0.14,
     });
-    const sakTrunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 3.0, 5);
-    disposables.push(sakuraGeo, sakuraMat, sakTrunkGeo);
+    const sakTrunkGeo = new THREE.CylinderGeometry(0.18, 0.3, 3.2, 5);
+    disposables.push(sakuraTex, sakuraGeo, sakuraMat, sakTrunkGeo);
 
     const sakTrunks: THREE.Matrix4[] = [];
     const sakCrowns: THREE.Matrix4[] = [];
     const sakColors: THREE.Color[] = [];
-    for (let i = 0; i < 520; i++) {
+    for (let i = 0; i < 560; i++) {
       const s = hash2(i * 1.9, 6.3) * (route.spline.totalLength - 300) + 150;
       const sp = route.spline.sampleAt(s);
       const { kind } = route.getStructureAt(s);
       if (kind === 'tunnel') continue;
       const side = hash2(i, 3.7) > 0.5 ? 1 : -1;
       if (side < 0 && s > 4800 && s < 10000) continue; // Sagami ocean bay
-      const lat = side * (16 + Math.pow(hash2(i, 9.2), 1.35) * 145);
+      const lat = side * (14 + Math.pow(hash2(i, 9.2), 1.35) * 145);
       const rx = Math.cos(sp.heading);
       const rz = Math.sin(sp.heading);
       const wx = sp.x + rx * lat;
       const wz = sp.z + rz * lat;
       const wy = evalTerrainHeight(s, lat, wx, wz, sp.y);
-      const sc = 0.78 + hash2(i, 4.9) * 0.78;
+      const sc = 0.8 + hash2(i, 4.9) * 0.82;
 
       dummy.rotation.set(0, hash2(i, 1.5) * Math.PI * 2, 0);
       dummy.scale.set(sc, sc, sc);
-      dummy.position.set(wx, wy + 1.4 * sc, wz);
+      dummy.position.set(wx, wy + 1.45 * sc, wz);
       dummy.updateMatrix();
       sakTrunks.push(dummy.matrix.clone());
 
-      dummy.position.set(wx, wy + 3.8 * sc, wz);
+      dummy.position.set(wx, wy, wz);
       dummy.updateMatrix();
       sakCrowns.push(dummy.matrix.clone());
-      const pinkTint = 0.92 + hash2(i, 8.3) * 0.14;
-      sakColors.push(new THREE.Color(pinkTint, pinkTint * 0.94, pinkTint * 0.97));
+      const pinkTint = 0.9 + hash2(i, 8.3) * 0.16;
+      sakColors.push(new THREE.Color(pinkTint, pinkTint * 0.95, pinkTint * 0.98));
     }
     const sakTrunkInst = new THREE.InstancedMesh(sakTrunkGeo, trunkMat, sakTrunks.length);
     const sakCrownInst = new THREE.InstancedMesh(sakuraGeo, sakuraMat, sakCrowns.length);
@@ -1741,23 +1904,44 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     if (sakCrownInst.instanceColor) sakCrownInst.instanceColor.needsUpdate = true;
     root.add(sakTrunkInst, sakCrownInst);
 
-    // 2. Modern Japanese Mid-Rise Urban Skyline clustered around Shinkansen hubs
+    // 2. Modern Japanese Mid-Rise Urban Skyline (512x1024 PBR Normal/Roughness Facades + Rooftop Penthouses)
     const jpTex = createJapaneseBuildingTexture();
     const jpMat = new THREE.MeshStandardMaterial({
       map: jpTex.map,
+      normalMap: jpTex.normalMap,
+      normalScale: new THREE.Vector2(1.1, 1.1),
+      roughnessMap: jpTex.roughnessMap,
       emissiveMap: jpTex.emissiveMap,
       emissive: new THREE.Color('#ffdfb0'),
-      emissiveIntensity: weather === 'night' ? 1.85 : 0.15,
-      roughness: 0.72,
+      emissiveIntensity: weather === 'night' ? 1.9 : 0.14,
+      roughness: isWet ? 0.68 : 1.0,
+      metalness: 0.14,
     });
     nightEmissiveMaterials.push(jpMat);
     const bldgGeo = new THREE.BoxGeometry(10, 18, 10);
     const bldgBaseGeo = new THREE.BoxGeometry(10.2, 14, 10.2);
+    const bldgRoofGeo = new THREE.BoxGeometry(6.8, 2.4, 6.2);
     const bldgBaseMat = new THREE.MeshStandardMaterial({
       color: '#6e7680',
-      roughness: 0.9,
+      roughness: isWet ? 0.55 : 0.9,
     });
-    disposables.push(jpTex.map, jpTex.emissiveMap, jpMat, bldgGeo, bldgBaseGeo, bldgBaseMat);
+    const bldgRoofMat = new THREE.MeshStandardMaterial({
+      color: '#3e4650',
+      roughness: 0.72,
+      metalness: 0.35,
+    });
+    disposables.push(
+      jpTex.map,
+      jpTex.normalMap,
+      jpTex.roughnessMap,
+      jpTex.emissiveMap,
+      jpMat,
+      bldgGeo,
+      bldgBaseGeo,
+      bldgRoofGeo,
+      bldgBaseMat,
+      bldgRoofMat
+    );
 
     const jpZones = [
       { sCenter: 550, span: 1600, count: 44 },
@@ -1765,8 +1949,11 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
       { sCenter: 16150, span: 1500, count: 30 },
       { sCenter: 23100, span: 1800, count: 46 },
     ];
+    const jpPalette = ['#e6e9ed', '#dcd6cc', '#ced7e0', '#d8d2cb', '#c6cdd6'];
     const jpMats: THREE.Matrix4[] = [];
     const jpBaseMats: THREE.Matrix4[] = [];
+    const jpRoofMats: THREE.Matrix4[] = [];
+    const jpColors: THREE.Color[] = [];
     for (const jz of jpZones) {
       for (let i = 0; i < jz.count; i++) {
         const s = Math.max(80, Math.min(route.spline.totalLength - 80, jz.sCenter + (hash2(i, jz.sCenter) - 0.5) * jz.span));
@@ -1794,15 +1981,31 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
         dummy.scale.set(sx, sy, sz);
         dummy.updateMatrix();
         jpMats.push(dummy.matrix.clone());
+
+        // Rooftop mechanical penthouse / elevator machine room
+        dummy.position.set(wx, wy + 16.0 * sy + 1.1, wz);
+        dummy.rotation.set(0, -sp.heading, 0);
+        dummy.scale.set(sx * 0.72, 1.0, sz * 0.72);
+        dummy.updateMatrix();
+        jpRoofMats.push(dummy.matrix.clone());
+
+        jpColors.push(new THREE.Color(jpPalette[(i + Math.floor(jz.sCenter)) % jpPalette.length]));
       }
     }
     const jpBaseInst = new THREE.InstancedMesh(bldgBaseGeo, bldgBaseMat, jpBaseMats.length);
     const jpInst = new THREE.InstancedMesh(bldgGeo, jpMat, jpMats.length);
+    const jpRoofInst = new THREE.InstancedMesh(bldgRoofGeo, bldgRoofMat, jpRoofMats.length);
     jpBaseMats.forEach((m, i) => jpBaseInst.setMatrixAt(i, m));
-    jpMats.forEach((m, i) => jpInst.setMatrixAt(i, m));
+    jpMats.forEach((m, i) => {
+      jpInst.setMatrixAt(i, m);
+      jpInst.setColorAt(i, jpColors[i]);
+    });
+    jpRoofMats.forEach((m, i) => jpRoofInst.setMatrixAt(i, m));
     jpBaseInst.instanceMatrix.needsUpdate = true;
     jpInst.instanceMatrix.needsUpdate = true;
-    root.add(jpBaseInst, jpInst);
+    jpRoofInst.instanceMatrix.needsUpdate = true;
+    if (jpInst.instanceColor) jpInst.instanceColor.needsUpdate = true;
+    root.add(jpBaseInst, jpInst, jpRoofInst);
 
     // 3. Vermilion Shinto Torii Gates overlooking scenic stretches along the Tokaido corridor!
     const toriiMat = new THREE.MeshStandardMaterial({ color: '#d4291e', roughness: 0.48 });
@@ -1852,14 +2055,14 @@ export function buildAlpineWorld(route: RouteData, weather: WeatherPreset): Buil
     });
     const chaletBaseMat = new THREE.MeshStandardMaterial({
       map: stoneTex.map,
-      bumpMap: stoneTex.bumpMap,
-      bumpScale: 0.15,
+      normalMap: stoneTex.normalMap,
+      normalScale: new THREE.Vector2(1.0, 1.0),
       color: '#8f9399',
-      roughness: 0.92,
+      roughness: isWet ? 0.52 : 0.92,
     });
     const chaletRoofMat = new THREE.MeshStandardMaterial({
       map: chaletRoofTex,
-      roughness: 0.78,
+      roughness: isWet ? 0.42 : 0.78,
     });
     nightEmissiveMaterials.push(chaletWallMat);
 

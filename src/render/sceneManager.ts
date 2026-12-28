@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type {
   AITrainState,
   CameraMode,
@@ -20,11 +25,96 @@ import { buildLocomotiveCab } from './cabBuilder.ts';
 import type { LocomotiveCab } from './cabBuilder.ts';
 import { getLang } from '../i18n.ts';
 
+/**
+ * Photorealistic Filmic Grading & High-Speed Optical Lens Pass (runs in linear HDR space before OutputPass):
+ * - Peripheral radial motion blur scaling smoothly above 135 km/h (center track & HUD stay 100% sharp)
+ * - Natural filmic saturation & warm-highlight / cool-shadow photographic color balance
+ * - Subtle optical lens vignette and ultra-fine anti-banding cinema grain
+ */
+const FilmicPhotoShader = {
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    uSpeedBlur: { value: 0.0 },
+    uTime: { value: 0.0 },
+    uNightFactor: { value: 0.0 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uSpeedBlur;
+    uniform float uTime;
+    uniform float uNightFactor;
+    varying vec2 vUv;
+
+    float grainHash(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.x + p3.y) * p3.z);
+    }
+
+    void main() {
+      vec2 center = vec2(0.5, 0.48);
+      vec2 dir = vUv - center;
+      float dist = length(dir);
+
+      vec3 col;
+      if (uSpeedBlur > 0.0004) {
+        float edgeMask = smoothstep(0.26, 0.72, dist);
+        vec2 stepUv = dir * (edgeMask * uSpeedBlur);
+        // 5-tap peripheral radial streak for authentic 300+ km/h sensation while center stays razor-sharp
+        vec3 s0 = texture2D(tDiffuse, vUv).rgb;
+        vec3 s1 = texture2D(tDiffuse, vUv - stepUv * 0.45).rgb;
+        vec3 s2 = texture2D(tDiffuse, vUv - stepUv * 0.9).rgb;
+        vec3 s3 = texture2D(tDiffuse, vUv - stepUv * 1.4).rgb;
+        vec3 s4 = texture2D(tDiffuse, vUv - stepUv * 1.9).rgb;
+        col = s0 * 0.34 + s1 * 0.24 + s2 * 0.19 + s3 * 0.14 + s4 * 0.09;
+      } else {
+        col = texture2D(tDiffuse, vUv).rgb;
+      }
+
+      // Photographic luminance & subtle natural color richness (+7% vibrancy)
+      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(vec3(luma), col, 1.07);
+
+      // Filmic split-tone: crisp atmospheric cool shadows & warm sunlit highlights
+      float hiMask = smoothstep(0.35, 1.25, luma);
+      float shMask = 1.0 - smoothstep(0.0, 0.42, luma);
+      vec3 coolShadow = mix(vec3(0.975, 0.992, 1.028), vec3(0.94, 0.97, 1.05), uNightFactor);
+      vec3 warmHighlight = mix(vec3(1.028, 1.008, 0.978), vec3(1.01, 1.00, 0.99), uNightFactor);
+      col *= mix(vec3(1.0), coolShadow, shMask * 0.65);
+      col *= mix(vec3(1.0), warmHighlight, hiMask * 0.65);
+
+      // Gentle DSLR lens vignette
+      float vignette = 1.0 - smoothstep(0.46, 1.12, dist) * mix(0.20, 0.28, uNightFactor);
+      col *= vignette;
+
+      // Microscopic anti-banding film grain (keeps sky gradients silky smooth on 8-bit displays)
+      float grain = (grainHash(gl_FragCoord.xy + fract(uTime * 17.3) * 100.0) - 0.5) * 0.0055;
+      col = max(vec3(0.0), col + grain);
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+};
+
 export class SceneManager {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
   readonly skyWeather: SkyAndWeatherSystem;
+
+  private composer: EffectComposer;
+  private composerTarget: THREE.WebGLRenderTarget;
+  private bloomPass: UnrealBloomPass;
+  private filmicPass: ShaderPass;
+  private outputPass: OutputPass;
+  private useComposer = true;
 
   private world: BuiltWorld | null = null;
   private playerTrain: ArticulatedTrain;
@@ -63,13 +153,30 @@ export class SceneManager {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.06;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.12, 4800);
     this.skyWeather = new SkyAndWeatherSystem(this.scene);
+
+    // Multisampled HDR HalfFloat post-processing pipeline (Bloom + Filmic Grading + ACES OutputPass)
+    const initW = Math.max(1, window.innerWidth);
+    const initH = Math.max(1, window.innerHeight);
+    this.composerTarget = new THREE.WebGLRenderTarget(initW, initH, {
+      type: THREE.HalfFloatType,
+      samples: this.renderer.capabilities.isWebGL2 ? 4 : 0,
+    });
+    this.composer = new EffectComposer(this.renderer, this.composerTarget);
+    const renderPass = new RenderPass(this.scene, this.camera);
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(initW, initH), 0.28, 0.55, 0.94);
+    this.filmicPass = new ShaderPass(FilmicPhotoShader);
+    this.outputPass = new OutputPass();
+    this.composer.addPass(renderPass);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(this.filmicPass);
+    this.composer.addPass(this.outputPass);
 
     this.playerTrain = buildAlpineExpressTrain(false, initialTrain);
     this.aiTrain = buildAlpineExpressTrain(true, this.pickContrastingAiModel(initialTrain));
@@ -137,6 +244,9 @@ export class SceneManager {
     const shadows = preset !== 'eco';
     this.renderer.shadowMap.enabled = shadows;
     this.skyWeather.setShadowsEnabled(shadows, preset === 'high');
+    this.useComposer = preset !== 'eco';
+    this.bloomPass.enabled = preset === 'high';
+    this.filmicPass.enabled = preset !== 'eco';
     this.handleResize();
   }
 
@@ -231,7 +341,7 @@ export class SceneManager {
       this.world.updateDynamic(demoS, {}, isNight, elapsedSec, dt, this.skyWeather.getSunDirection());
     }
     this.skyWeather.update(this.camera.position, 0, dt, elapsedSec);
-    this.renderer.render(this.scene, this.camera);
+    this.renderPostProcessedFrame(0, elapsedSec, isNight);
   }
 
   /**
@@ -448,8 +558,23 @@ export class SceneManager {
       );
     }
     this.skyWeather.update(this.camera.position, physics.tunnelFactor, dt, elapsedSec);
+    this.renderPostProcessedFrame(physics.speedKmh, elapsedSec, isNight || physics.tunnelFactor > 0.55);
+  }
 
-    this.renderer.render(this.scene, this.camera);
+  private renderPostProcessedFrame(speedKmh: number, elapsedSec: number, isNight: boolean): void {
+    if (!this.useComposer) {
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+    const absSpd = Math.abs(speedKmh);
+    const speedFactor =
+      this.cameraMode === 'cab' || this.cameraMode === 'nose'
+        ? Math.max(0, Math.min(1, (absSpd - 135) / 185))
+        : Math.max(0, Math.min(0.42, (absSpd - 185) / 210));
+    this.filmicPass.uniforms.uSpeedBlur.value = speedFactor * 0.0115;
+    this.filmicPass.uniforms.uTime.value = elapsedSec;
+    this.filmicPass.uniforms.uNightFactor.value = isNight ? 1.0 : 0.0;
+    this.composer.render();
   }
 
   private cabSpotLight: THREE.SpotLight | null = null;
@@ -485,11 +610,14 @@ export class SceneManager {
   }
 
   private handleResize = (): void => {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    this.camera.aspect = w / Math.max(1, h);
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+    this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer.setSize(w, h);
+    this.bloomPass.setSize(w, h);
   };
 
   dispose(): void {
@@ -499,6 +627,11 @@ export class SceneManager {
     this.playerTrain.dispose();
     this.aiTrain.dispose();
     this.cab.dispose();
+    this.bloomPass.dispose();
+    this.filmicPass.dispose();
+    this.outputPass.dispose();
+    this.composerTarget.dispose();
+    this.composer.dispose();
     this.renderer.dispose();
   }
 }
